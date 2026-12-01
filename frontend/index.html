@@ -5261,7 +5261,7 @@ async function showBridalDetail(id){
         <tbody>${fns.map((f,i)=>`<tr style="background:${i%2?'var(--surface)':''}">
           <td style="padding:6px 10px;font-weight:600;color:${color}">${f.function_name||'—'}</td>
           <td style="padding:6px 10px">${f.fn_date||'—'}</td>
-          <td style="padding:6px 10px">${f.fn_time||'—'}</td>
+          <td style="padding:6px 10px">${fmtTime12(f.fn_time)||'—'}</td>
           <td style="padding:6px 10px">${f.person_name||f.person_count||'—'}</td>
           <td style="padding:6px 10px">${(()=>{
             let pkg=f.pkg_detail||'';
