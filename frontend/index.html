@@ -4377,11 +4377,15 @@ async function saveBridal(type){
     wdate=v('gr-wd')?.value||null;phone=v('gr-ph')?.value||null;
     v('gr-fb')?.querySelectorAll('tr').forEach(r=>{
       const selects=r.querySelectorAll('select');
-      const inputs=r.querySelectorAll('input');
+      // Read Date/Time by their actual input type, not position — the
+      // row's static first copy has an Amount(number) column before Date,
+      // and rows added via "+ Add Function" don't even have a Notes column
+      // at all, so a fixed inputs[n] index pointed at the wrong field
+      // (e.g. the Amount "6000" ending up in fn_date) every single time.
       const fn=selects[0]?.value;  // first select = function name
-      const fnDate=inputs[0]?.value||null;   // first input = date
-      const fnTime=inputs[1]?.value||null;   // second input = time
-      const notes=inputs[2]?.value||null;    // third input = notes
+      const fnDate=r.querySelector('input[type="date"]')?.value||null;
+      const fnTime=r.querySelector('input[type="time"]')?.value||null;
+      const notes=r.querySelector('input[type="text"]')?.value||null;
       if(fn&&fn!=='Wedding Day')funcs.push({function_name:fn,fn_date:fnDate,fn_time:fnTime,person_count:null,pkg_detail:notes});
     });
     // Add-on Services (e.g. a Sider package for the groom's brother/father)
