@@ -608,21 +608,29 @@ def generate_bridal_invoice(booking: Dict[str, Any],
     addon_total = sum(float(fn.get("addon_amount") or 0) for fn in functions)
     balance    = max(0, pkg_amt + transport + addon_total - discount - advance)
 
+    grand_total = pkg_amt + transport + addon_total - discount
+
     BL = SB("bl", fontSize=10, alignment=TA_RIGHT, leading=12)
     BV = S("bv",  fontSize=10, alignment=TA_CENTER, leading=12)
     bill_rows = [
-        [Paragraph("<b>Total Amount</b>",           BL),
+        [Paragraph("<b>Package Amount</b>",         BL),
          Paragraph(f"Rs.{int(pkg_amt):,}",          BV)],
     ]
     if addon_total:
         bill_rows.append(
             [Paragraph("<b>Add-on Packages</b>",    BL),
              Paragraph(f"Rs.{int(addon_total):,}",  BV)])
+    if transport:
+        bill_rows.append(
+            [Paragraph("<b>Outdoor Transportation</b>", BL),
+             Paragraph(f"Rs.{int(transport):,}",        BV)])
+    if discount:
+        bill_rows.append(
+            [Paragraph("<b>Discount</b>",               BL),
+             Paragraph(f"Rs.{int(discount):,}",         BV)])
     bill_rows += [
-        [Paragraph("<b>Outdoor Transportation</b>", BL),
-         Paragraph(f"Rs.{int(transport):,}",        BV)],
-        [Paragraph("<b>Discount</b>",               BL),
-         Paragraph(f"Rs.{int(discount):,}",         BV)],
+        [Paragraph("<b>Grand Total</b>",            BL),
+         Paragraph(f"Rs.{int(grand_total):,}",      BV)],
         [Paragraph(f"<b>Advance</b>{_payment_note_html(payments)}", BL),
          Paragraph(f"Rs.{int(advance):,}",          BV)],
         [Paragraph("<b>Due Amount</b>",
@@ -1010,23 +1018,30 @@ def generate_sider_invoice(booking: Dict[str, Any],
     # under-counted the due amount by exactly this much.
     addon_total = sum(float(fn.get("addon_amount") or 0) for fn in functions)
     balance    = max(0, pkg_amt + transport + addon_total - discount - advance)
+    grand_total = pkg_amt + transport + addon_total - discount
 
     BL = SB("bl", fontSize=10, alignment=TA_RIGHT)
     BV = S("bv",  fontSize=10, alignment=TA_CENTER)
 
     bill_rows = [
-        [Paragraph("<b>Total Amount</b>",           BL),
+        [Paragraph("<b>Package Amount</b>",         BL),
          Paragraph(f"Rs.{int(pkg_amt):,}",          BV)],
     ]
     if addon_total:
         bill_rows.append(
             [Paragraph("<b>Add-on Packages</b>",    BL),
              Paragraph(f"Rs.{int(addon_total):,}",  BV)])
+    if transport:
+        bill_rows.append(
+            [Paragraph("<b>Outdoor Transportation</b>", BL),
+             Paragraph(f"Rs.{int(transport):,}",        BV)])
+    if discount:
+        bill_rows.append(
+            [Paragraph("<b>Discount</b>",               BL),
+             Paragraph(f"Rs.{int(discount):,}",         BV)])
     bill_rows += [
-        [Paragraph("<b>Outdoor Transportation</b>", BL),
-         Paragraph(f"Rs.{int(transport):,}",        BV)],
-        [Paragraph("<b>Discount</b>",               BL),
-         Paragraph(f"Rs.{int(discount):,}",         BV)],
+        [Paragraph("<b>Grand Total</b>",            BL),
+         Paragraph(f"Rs.{int(grand_total):,}",      BV)],
         [Paragraph(f"<b>Advance</b>{_payment_note_html(payments)}", BL),
          Paragraph(f"Rs.{int(advance):,}",          BV)],
         [Paragraph("<b>Due Amount</b>",
