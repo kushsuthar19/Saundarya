@@ -1055,11 +1055,17 @@ def generate_sider_invoice(booking: Dict[str, Any],
         story.append(Spacer(1, 4*mm))
 
     # ── Billing summary ───────────────────────────────────
-    pkg_amt   = float(booking.get("pkg_amount",  0)) or total_amount
-    transport = float(booking.get("transport",   0))
-    discount  = float(booking.get("discount",    0))
-    advance   = float(booking.get("advance_paid",0))
-    balance   = max(0, pkg_amt + transport - discount - advance)
+    pkg_amt    = float(booking.get("pkg_amount",  0)) or total_amount
+    transport  = float(booking.get("transport",   0))
+    discount   = float(booking.get("discount",    0))
+    advance    = float(booking.get("advance_paid",0))
+    # Each function's own addon_amount (e.g. an extra service on top of
+    # their base package) was never added in here — the booking's actual
+    # balance_due (shown correctly everywhere else, e.g. the View Booking
+    # screen) already includes it, so the PDF's own recomputation silently
+    # under-counted the due amount by exactly this much.
+    addon_total = sum(float(fn.get("addon_amount") or 0) for fn in functions)
+    balance    = max(0, pkg_amt + transport + addon_total - discount - advance)
 
     BL = SB("bl", fontSize=10, alignment=TA_RIGHT)
     BV = S("bv",  fontSize=10, alignment=TA_CENTER)
@@ -1067,6 +1073,12 @@ def generate_sider_invoice(booking: Dict[str, Any],
     bill_rows = [
         [Paragraph("<b>Total Amount</b>",           BL),
          Paragraph(f"Rs.{int(pkg_amt):,}",          BV)],
+    ]
+    if addon_total:
+        bill_rows.append(
+            [Paragraph("<b>Add-on Packages</b>",    BL),
+             Paragraph(f"Rs.{int(addon_total):,}",  BV)])
+    bill_rows += [
         [Paragraph("<b>Outdoor Transportation</b>", BL),
          Paragraph(f"Rs.{int(transport):,}",        BV)],
         [Paragraph("<b>Discount</b>",               BL),
