@@ -5413,6 +5413,11 @@ function getStaffOpts(){
 function selGroomPkg(el,pkgName,price){
   document.querySelectorAll('.gpkg').forEach(c=>c.classList.remove('sel-pkg'));
   el.classList.add('sel-pkg');
+  // Record the package name itself — saveBridal() reads this field as
+  // package_name, but it was never set here, so every Groom booking saved
+  // with a blank package name regardless of which card was clicked.
+  const pkgSelDisplay=v('gr-pkg-sel');
+  if(pkgSelDisplay)pkgSelDisplay.value=pkgName;
   // Auto-fill the FIRST function row's package dropdown + amount
   const firstRow=v('gr-fb')?.querySelector('tr');
   if(firstRow){

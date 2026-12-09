@@ -1012,6 +1012,48 @@ def generate_sider_invoice(booking: Dict[str, Any],
         story.append(Paragraph(notes, SB("ntv", fontSize=9.5, leading=13)))
         story.append(Spacer(1, 4*mm))
 
+    # Payment history — same block as the Bride/Groom invoice; this one
+    # (standalone Sider bookings) never had it, so a Sider's installments
+    # never showed up here even once bridal_payments has real rows.
+    payments = booking.get("payments") or []
+    if payments:
+        PH = SB("ph", fontSize=9, textColor=WHITE, alignment=TA_CENTER)
+        pay_data = [[
+            Paragraph("<b>Date</b>",   PH),
+            Paragraph("<b>Type</b>",   PH),
+            Paragraph("<b>Method</b>", PH),
+            Paragraph("<b>Amount</b>", PH),
+        ]]
+        for p in payments:
+            pd = p.get("payment_date")
+            if isinstance(pd, date):
+                pd_str = pd.strftime("%d/%m/%Y")
+            elif pd:
+                try:    pd_str = datetime.strptime(str(pd)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                except: pd_str = str(pd)
+            else:
+                pd_str = ""
+            pay_data.append([
+                Paragraph(pd_str, S("pd", fontSize=9, alignment=TA_CENTER)),
+                Paragraph(p.get("payment_type") or "", S("pt", fontSize=9, alignment=TA_CENTER)),
+                Paragraph(p.get("pay_method") or "", S("pm", fontSize=9, alignment=TA_CENTER)),
+                Paragraph(f"Rs.{int(p.get('amount') or 0):,}",
+                          SB("pa", fontSize=9, alignment=TA_CENTER)),
+            ])
+        pay_tbl = Table(pay_data, colWidths=[44*mm, 47*mm, 44*mm, 47*mm])
+        pay_tbl.setStyle(TableStyle([
+            ("BACKGROUND",    (0,0),(-1,0),  DARK_GREEN),
+            ("TEXTCOLOR",     (0,0),(-1,0),  WHITE),
+            ("GRID",          (0,0),(-1,-1), 0.4, MED_GRAY),
+            ("BOX",           (0,0),(-1,-1), 0.8, DARK_GREEN),
+            ("TOPPADDING",    (0,0),(-1,-1), 3),
+            ("BOTTOMPADDING", (0,0),(-1,-1), 3),
+        ]))
+        story.append(Paragraph("<b>Payment History</b>", SB("phh", fontSize=10, textColor=DARK_GREEN)))
+        story.append(Spacer(1, 2*mm))
+        story.append(pay_tbl)
+        story.append(Spacer(1, 4*mm))
+
     # ── Billing summary ───────────────────────────────────
     pkg_amt   = float(booking.get("pkg_amount",  0)) or total_amount
     transport = float(booking.get("transport",   0))
