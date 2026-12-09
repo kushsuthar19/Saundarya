@@ -5281,9 +5281,8 @@ async function showBridalDetail(id){
     </div>`:''}
     <!-- Payment Summary -->
     <div style="background:var(--ink);border-radius:var(--r8);padding:14px 16px;color:#fff">
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:12px;text-align:center">
-        <div><div style="font-size:18px;font-weight:700">${fmt(b.pkg_amount||0)}</div><div style="font-size:10px;opacity:.6">Package Total</div></div>
-        <div><div style="font-size:18px;font-weight:700;color:var(--sky,#4FC3F7)">${fmt(fns.reduce((s,f)=>s+(parseFloat(f.addon_amount)||0),0))}</div><div style="font-size:10px;opacity:.6">Add-ons</div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:12px;text-align:center">
+        <div><div style="font-size:18px;font-weight:700">${fmt((b.pkg_amount||0)+fns.reduce((s,f)=>s+(parseFloat(f.addon_amount)||0),0))}</div><div style="font-size:10px;opacity:.6">Package Total</div></div>
         <div><div style="font-size:18px;font-weight:700;color:#4CAF50">${fmt(b.advance_paid||0)}</div><div style="font-size:10px;opacity:.6">Advance Paid</div></div>
         <div><div style="font-size:18px;font-weight:700;color:${b.balance_due>0?'#ff6b6b':'#4CAF50'}">${fmt(b.balance_due||0)}</div><div style="font-size:10px;opacity:.6">Balance Due</div></div>
         <div><div style="font-size:18px;font-weight:700;color:var(--gold)">${fmt(b.transport||0)}</div><div style="font-size:10px;opacity:.6">Transport</div></div>
