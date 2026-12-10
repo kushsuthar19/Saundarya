@@ -4573,7 +4573,7 @@ async function editBridal(id){
           <td><input type="date" class="eb-fn-date" value="${String(f.fn_date||'').substring(0,10)}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td><input type="time" class="eb-fn-time" value="${f.fn_time||''}" style="width:78px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td><input type="number" class="eb-fn-person" value="${f.person_count||''}" min="1" style="width:55px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
-          <td><input class="eb-fn-pkg" value="${(f.pkg_detail||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
+          <td>${b.booking_type==='Sider'?ebBasePkgSelectHtml():''}<input class="eb-fn-pkg" value="${(f.pkg_detail||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           ${b.booking_type==='Sider'?`<td><input type="number" class="eb-fn-pkg-amt" value="${f.artist_name||''}" min="0" oninput="ebCalc()" style="width:75px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>`:''}
           <td><input class="eb-fn-addon-for" placeholder="Mom / Sister" value="${(f.person_name||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td>${ebPkgSelectHtml()}<input class="eb-fn-addon-item" value="${(f.addon_item||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
@@ -4621,6 +4621,30 @@ function ebPkgPick(sel){
   ebCalc();
 }
 
+// Same quick-pick idea as ebPkgSelectHtml()/ebPkgPick(), but for a Sider
+// function's own BASE package (eb-fn-pkg + eb-fn-pkg-amt) instead of an
+// add-on — so picking a package fills both the name and the price in one
+// click, the same way Add-on already works, instead of typing both by hand.
+function ebBasePkgSelectHtml(){
+  return `<select onchange="ebBasePkgPick(this)" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:3px;font-size:10px;margin-bottom:2px;color:var(--ink3)">
+    <option value="">Quick pick package…</option>
+    <optgroup label="Basic"><option value="2299">Basic Makeup + Hair</option><option value="3999">+Lashes</option><option value="5999">+Extension</option></optgroup>
+    <optgroup label="Premium"><option value="7999">+Lens (Nars/Huda)</option><option value="10500">+All (Too Faced)</option></optgroup>
+    <optgroup label="Engagement/Reception"><option value="12500">HD Makeup</option><option value="15499">UHD Makeup</option><option value="18499">Airbrush + Flower</option></optgroup>
+  </select>`;
+}
+
+function ebBasePkgPick(sel){
+  if(!sel.value)return;
+  const tr=sel.closest('tr');if(!tr)return;
+  const nameInp=tr.querySelector('.eb-fn-pkg');
+  const amtInp=tr.querySelector('.eb-fn-pkg-amt');
+  if(nameInp)nameInp.value=sel.options[sel.selectedIndex].text;
+  if(amtInp)amtInp.value=parseFloat(sel.value)||0;
+  sel.value='';
+  ebCalc();
+}
+
 // Live Total/Due preview — the create-booking forms already show this as
 // you type, but the edit modal never did, so editing felt like a blind
 // save with no feedback until you reopened the list.
@@ -4650,7 +4674,7 @@ function ebAddFuncRow(){
     <td><input type="date" class="eb-fn-date" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     <td><input type="time" class="eb-fn-time" style="width:78px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     <td><input type="number" class="eb-fn-person" min="1" style="width:55px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
-    <td><input class="eb-fn-pkg" placeholder="Package detail" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
+    <td>${isSider?ebBasePkgSelectHtml():''}<input class="eb-fn-pkg" placeholder="Package detail" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     ${isSider?'<td><input type="number" class="eb-fn-pkg-amt" placeholder="0" min="0" oninput="ebCalc()" style="width:75px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>':''}
     <td><input class="eb-fn-addon-for" placeholder="Mom / Sister" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     <td>${ebPkgSelectHtml()}<input class="eb-fn-addon-item" placeholder="Add-on item" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
