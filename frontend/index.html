@@ -4562,17 +4562,19 @@ async function editBridal(id){
           <th style="padding:5px 6px;text-align:left">Time</th>
           <th style="padding:5px 6px;text-align:left">Person</th>
           <th style="padding:5px 6px;text-align:left">Package</th>
+          ${b.booking_type==='Sider'?'<th style="padding:5px 6px;text-align:left">Package ₹</th>':''}
           <th style="padding:5px 6px;text-align:left">Add-on For</th>
           <th style="padding:5px 6px;text-align:left">Add-on Item</th>
           <th style="padding:5px 6px;text-align:left">Add-on ₹</th>
           <th></th>
         </tr></thead>
-        <tbody id="eb-func-tbody">${(b.functions||[]).map(f=>`<tr data-artist-id="${f.artist_id||''}" data-artist-name="${(f.artist_name||'').replace(/"/g,'&quot;')}">
+        <tbody id="eb-func-tbody" data-booking-type="${b.booking_type||''}">${(b.functions||[]).map(f=>`<tr data-artist-id="${f.artist_id||''}" data-artist-name="${(f.artist_name||'').replace(/"/g,'&quot;')}">
           <td><input class="eb-fn-name" value="${(f.function_name||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td><input type="date" class="eb-fn-date" value="${String(f.fn_date||'').substring(0,10)}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td><input type="time" class="eb-fn-time" value="${f.fn_time||''}" style="width:78px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td><input type="number" class="eb-fn-person" value="${f.person_count||''}" min="1" style="width:55px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td><input class="eb-fn-pkg" value="${(f.pkg_detail||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
+          ${b.booking_type==='Sider'?`<td><input type="number" class="eb-fn-pkg-amt" value="${f.artist_name||''}" min="0" oninput="ebCalc()" style="width:75px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>`:''}
           <td><input class="eb-fn-addon-for" placeholder="Mom / Sister" value="${(f.person_name||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td>${ebPkgSelectHtml()}<input class="eb-fn-addon-item" value="${(f.addon_item||'').replace(/"/g,'&quot;')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
           <td><input type="number" class="eb-fn-addon-amt" value="${f.addon_amount||0}" min="0" oninput="ebCalc()" style="width:75px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
@@ -4641,6 +4643,7 @@ function ebCalc(){
 
 function ebAddFuncRow(){
   const tbody=v('eb-func-tbody');if(!tbody)return;
+  const isSider=tbody.dataset.bookingType==='Sider';
   const row=document.createElement('tr');
   row.innerHTML=`
     <td><input class="eb-fn-name" placeholder="Function name" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
@@ -4648,6 +4651,7 @@ function ebAddFuncRow(){
     <td><input type="time" class="eb-fn-time" style="width:78px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     <td><input type="number" class="eb-fn-person" min="1" style="width:55px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     <td><input class="eb-fn-pkg" placeholder="Package detail" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
+    ${isSider?'<td><input type="number" class="eb-fn-pkg-amt" placeholder="0" min="0" oninput="ebCalc()" style="width:75px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>':''}
     <td><input class="eb-fn-addon-for" placeholder="Mom / Sister" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     <td>${ebPkgSelectHtml()}<input class="eb-fn-addon-item" placeholder="Add-on item" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
     <td><input type="number" class="eb-fn-addon-amt" placeholder="0" min="0" oninput="ebCalc()" style="width:75px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px"></td>
@@ -4669,10 +4673,17 @@ async function saveBridalEdit(id){
       person_name:tr.querySelector('.eb-fn-addon-for')?.value?.trim()||null,
       addon_item:tr.querySelector('.eb-fn-addon-item')?.value?.trim()||null,
       addon_amount:parseFloat(tr.querySelector('.eb-fn-addon-amt')?.value)||0,
-      // Not editable from this table — carried over from the existing row
-      // so re-saving doesn't wipe out an artist assigned at creation time.
       artist_id:tr.dataset.artistId||null,
-      artist_name:tr.dataset.artistName||null
+      // For Sider bookings, artist_name is repurposed to hold this
+      // function's own base package price (there's no staff-artist concept
+      // on a standalone Sider function) — editable via the Package ₹ input
+      // added for Sider. For Bride/Groom, that column doesn't exist and
+      // artist_name is a real staff name, not editable from this table —
+      // carried over from the existing row so re-saving doesn't wipe out
+      // an artist assigned at creation time.
+      artist_name:tr.querySelector('.eb-fn-pkg-amt')
+        ? (tr.querySelector('.eb-fn-pkg-amt').value||null)
+        : (tr.dataset.artistName||null)
     });
   });
   const r=await apiCall('PATCH',`/bridal/${id}/edit`,{
