@@ -5,6 +5,7 @@ FastAPI + Oracle DB
 Run:
   uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 2
 """
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -17,7 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
 from backend.core.config import settings
-from backend.core.database import init_pool, close_pool
+import oracledb
+
+from backend.core.database import init_pool, close_pool, is_db_timeout, get_connection
 from backend.middleware.security import SecurityMiddleware
 from backend.routers.auth import router as auth_router
 from backend.routers.clients import router as clients_router
@@ -108,9 +111,31 @@ app.include_router(wa_templates_router, prefix=API_PREFIX)
 app.include_router(adms_router)
 
 # ── Health check ──────────────────────────────────────────
+HEALTH_DB_TIMEOUT_S = 3.0
+
+
+async def _db_responds() -> bool:
+    """SELECT 1 FROM dual through the shared pool. False if it errors, or if
+    getting a connection plus the query take longer than HEALTH_DB_TIMEOUT_S
+    (a stuck pool or a hung database both count as down)."""
+    async def probe():
+        async with get_connection(call_timeout_ms=int(HEALTH_DB_TIMEOUT_S * 1000)) as conn:
+            cur = conn.cursor()
+            await cur.execute("SELECT 1 FROM dual")
+            return (await cur.fetchone()) == (1,)
+    try:
+        return await asyncio.wait_for(probe(), timeout=HEALTH_DB_TIMEOUT_S)
+    except Exception as e:
+        logger.error(f"Health check: database not responding: {type(e).__name__}: {e}")
+        return False
+
+
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "version": settings.APP_VERSION, "env": settings.ENV}
+    db_ok = await _db_responds()
+    body = {"status": "ok" if db_ok else "error", "version": settings.APP_VERSION,
+            "env": settings.ENV, "db": "ok" if db_ok else "error"}
+    return JSONResponse(status_code=200 if db_ok else 503, content=body)
 
 
 # ── Serve Frontend (SPA) ──────────────────────────────────
@@ -158,6 +183,23 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail, "status": exc.status_code},
+    )
+
+
+@app.exception_handler(oracledb.Error)
+async def db_exception_handler(request: Request, exc: oracledb.Error):
+    # A pool-wait or call timeout gets a clear, retryable 503 instead of a
+    # hang. Every other database error keeps the existing generic 500.
+    if is_db_timeout(exc):
+        logger.error(f"DB timeout on {request.method} {request.url.path}: {exc}")
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "The database is busy right now. Please wait a moment and try again.", "status": 503},
+        )
+    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
     )
 
 

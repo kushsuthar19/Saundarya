@@ -2031,8 +2031,11 @@ function fmtTime12(t){
   h=h%12||12;
   return `${h}:${m} ${ampm}`;
 }
-const td=()=>new Date().toISOString().split("T")[0];
-const tM=()=>new Date().toISOString().slice(0,7);
+// Dates as YYYY-MM-DD from the browser's local calendar (toISOString() is UTC,
+// which is the previous day in India between midnight and 5:30 AM).
+const ymd=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+const td=()=>ymd(new Date());
+const tM=()=>td().slice(0,7);
 const tY=()=>new Date().getFullYear().toString();
 const MO=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const v=id=>document.getElementById(id);
@@ -2512,6 +2515,28 @@ let _staffCache=[];  // for daily entry dropdowns
 
 function isLoggedIn(){return!!_token;}
 
+// One refresh at a time. The server rotates the refresh token on every
+// refresh (the old one is revoked), so if several requests got a 401 at
+// once and each called /auth/refresh, only the first would succeed and the
+// rest would wrongly show the login box. They all wait on this one call.
+let _refreshing=null;
+function refreshAccessToken(){
+  if(!_refreshing){
+    _refreshing=(async()=>{
+      try{
+        const rr=await fetch(API+'/auth/refresh',{method:'POST',credentials:'include'});
+        if(!rr.ok)return false;
+        const rd=await rr.json();
+        _token=rd.access_token;_role=rd.role;_uname=rd.name;
+        localStorage.setItem('sn_token',_token);localStorage.setItem('sn_role',_role);localStorage.setItem('sn_name',_uname);
+        return true;
+      }catch(e){return false;}
+      finally{_refreshing=null;}
+    })();
+  }
+  return _refreshing;
+}
+
 async function apiCall(method,path,body=null){
   const hdrs={'Content-Type':'application/json'};
   if(_token)hdrs['Authorization']=`Bearer ${_token}`;
@@ -2519,11 +2544,9 @@ async function apiCall(method,path,body=null){
   if(body)opts.body=JSON.stringify(body);
   let resp=await fetch(API+path,opts);
   if(resp.status===401){
-    const rr=await fetch(API+'/auth/refresh',{method:'POST',credentials:'include'});
-    if(rr.ok){
-      const rd=await rr.json();
-      _token=rd.access_token;_role=rd.role;_uname=rd.name;
-      localStorage.setItem('sn_token',_token);localStorage.setItem('sn_role',_role);localStorage.setItem('sn_name',_uname);
+    // A 401 means the server rejected the key before doing anything, so
+    // repeating the request once with a fresh key cannot double-save.
+    if(await refreshAccessToken()){
       hdrs['Authorization']=`Bearer ${_token}`;
       resp=await fetch(API+path,{method,headers:hdrs,credentials:'include',body:body?JSON.stringify(body):undefined});
     }else{showLoginModal();return null;}
@@ -3254,10 +3277,10 @@ function showCfRegular(){
 function autoSetExpiry(){
   const start=v('em-start')?.value;
   if(!start)return;
-  const d=new Date(start);
+  const d=new Date(start+'T00:00'); // local midnight, not UTC
   d.setFullYear(d.getFullYear()+1);
   const exp=v('em-expiry');
-  if(exp)exp.value=d.toISOString().split('T')[0];
+  if(exp)exp.value=ymd(d);
 }
 
 async function showCfExclusive(){
@@ -3272,7 +3295,7 @@ async function showCfExclusive(){
   const emExp=v('em-expiry');
   if(emExp&&!emExp.value){
     const d=new Date();d.setFullYear(d.getFullYear()+1);
-    emExp.value=d.toISOString().split('T')[0];
+    emExp.value=ymd(d);
   }
   // Pre-fill the suggested next Membership ID — still fully editable
   // before saving, this is just the default.
@@ -6960,7 +6983,7 @@ async function loadBridalNotifications(){
   const nowMin=now.getHours()*60+now.getMinutes();
   const todayStr=td();
   const tomDate=new Date(now);tomDate.setDate(tomDate.getDate()+1);
-  const tomStr=tomDate.toISOString().split('T')[0];
+  const tomStr=ymd(tomDate);
   const validDates=[todayStr,tomStr];
 
   const bookings=await apiCall('GET',`/bridal?limit=200&status=Active`).catch(()=>null);
@@ -7064,7 +7087,7 @@ async function sendMakeupReminderWa(bookingId,fnName,fnDate,fnTime,btn){
 async function loadApptNotifications(){
   const todayStr=td();
   const tomDate=new Date();tomDate.setDate(tomDate.getDate()+1);
-  const tomStr=tomDate.toISOString().split('T')[0];
+  const tomStr=ymd(tomDate);
   const [todayAppts,tomAppts]=await Promise.all([
     apiCall('GET',`/appointments?appt_date=${todayStr}`).catch(()=>null),
     apiCall('GET',`/appointments?appt_date=${tomStr}`).catch(()=>null)
@@ -7445,8 +7468,13 @@ async function sendMembershipExpiryWa(clientId,btn){
 async function loadMemInactivityNotifications(){
   const res=await apiCall('GET','/dashboard/membership-inactivity');
   if(!res)return;
-  const {discontinued=[],warnings=[]}=res;
+  const {warnings=[]}=res;
+  // The night job lists members it stopped in the last 24h; show each one
+  // only once on this device (the list is the same on every app open).
+  const seen=JSON.parse(localStorage.getItem('sn_disc_seen')||'[]');
+  const discontinued=(res.discontinued||[]).filter(d=>!seen.includes(d.membership_db_id));
   if(discontinued.length){
+    localStorage.setItem('sn_disc_seen',JSON.stringify(seen.concat(discontinued.map(d=>d.membership_db_id)).slice(-200)));
     discontinued.forEach(d=>{
       toast(`⚠️ ${d.name}'s Exclusive membership was auto-discontinued (no visit in 2 months) — moved to Regular`,'var(--rose)');
     });
@@ -7522,7 +7550,7 @@ async function reactivateMembership(clientId, oldMemId){
   // whatever leftover dates the form may have had from before.
   const emStart=v('em-start');if(emStart)emStart.value=td();
   const emExpiry=v('em-expiry');
-  if(emExpiry){const d=new Date();d.setFullYear(d.getFullYear()+1);emExpiry.value=d.toISOString().split('T')[0];}
+  if(emExpiry){const d=new Date();d.setFullYear(d.getFullYear()+1);emExpiry.value=ymd(d);}
   // Make it obvious what this date means here specifically, so it doesn't
   // get mistaken for "her original join date" and reset back to that.
   const startHint=v('em-start-hint');

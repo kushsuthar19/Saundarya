@@ -1,0 +1,14 @@
+[Unit]
+Description=Saundarya watchdog (restart the app after 3 failed health checks)
+After=network-online.target saundarya.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/saundarya-watchdog.sh
+# Keeps the fail counter between the one-minute runs (cleared on reboot).
+RuntimeDirectory=saundarya-watchdog
+RuntimeDirectoryPreserve=yes
+# Change these here if the app does not listen on port 8000 or the unit has another name:
+Environment=HEALTH_URL=http://127.0.0.1:8000/api/health
+Environment=SERVICE=saundarya
+Environment=MAX_FAILS=3

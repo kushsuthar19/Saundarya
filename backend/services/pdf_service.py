@@ -10,6 +10,7 @@ PDF invoice generation — fixed all issues:
 import io
 import os
 from datetime import date, datetime
+from backend.core.ist import today_ist, now_ist
 from typing import List, Dict, Any
 
 from reportlab.lib.pagesizes import A4
@@ -390,7 +391,7 @@ def generate_bridal_invoice(booking: Dict[str, Any],
         try:    today = datetime.strptime(str(bd)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
         except: today = str(bd)
     else:
-        today = datetime.now().strftime("%d/%m/%Y")
+        today = now_ist().strftime("%d/%m/%Y")
     job_no = booking.get("job_no", "")
     story.append(Table([[
         Paragraph(f"<b>Job No.:</b>  {job_no}", SB("jn", fontSize=11)),
@@ -702,7 +703,7 @@ def generate_sider_invoice(booking: Dict[str, Any],
     story.append(Spacer(1, 4*mm))
 
     # Job No + Date (compact)
-    today  = datetime.now().strftime("%d/%m/%Y")
+    today  = now_ist().strftime("%d/%m/%Y")
     job_no = booking.get("job_no", "")
     story.append(Table([[
         Paragraph(f"<b>Job No.:</b>  {job_no}", SB("jn", fontSize=10)),
@@ -872,7 +873,7 @@ def generate_sider_invoice(booking: Dict[str, Any],
     # Job No + Booked On (the actual date the booking/advance was made, not
     # the PDF-generation date — functions can span several different dates
     # for a Sider group, so a single "Event Date" up top would be misleading)
-    today  = datetime.now().strftime("%d/%m/%Y")
+    today  = now_ist().strftime("%d/%m/%Y")
     job_no = booking.get("job_no", "")
     bkd = booking.get("booking_date") or booking.get("created_at")
     if isinstance(bkd, (date, datetime)):
@@ -1100,7 +1101,7 @@ def generate_sider_addon_invoice(booking: Dict[str, Any], fn: Dict[str, Any]) ->
     story.append(Spacer(1, 4*mm))
 
     job_no = booking.get("job_no", "")
-    today  = datetime.now().strftime("%d/%m/%Y")
+    today  = now_ist().strftime("%d/%m/%Y")
     story.append(Table([[
         Paragraph(f"<b>Job No.:</b>  {job_no}", SB("jn", fontSize=11)),
         Paragraph(f"<b>Date:</b>  {today}", SB("jd", fontSize=11, alignment=TA_RIGHT)),

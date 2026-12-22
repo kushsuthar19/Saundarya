@@ -17,6 +17,13 @@ from backend.schemas.schemas import LoginRequest, TokenResponse, RefreshRequest,
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+# The refresh cookie must be scoped to where the browser actually calls
+# refresh/logout: this router is mounted under API_PREFIX "/api/v1" in
+# main.py. It used to be "/api/auth", so the browser never sent it and
+# everyone was logged out when the 30-minute access key expired.
+REFRESH_COOKIE_PATH = "/api/v1/auth"
+OLD_REFRESH_COOKIE_PATH = "/api/auth"   # only to clear cookies set by the old code
+
 
 @router.post("/login", response_model=TokenResponse)
 async def login(
@@ -103,8 +110,9 @@ async def login(
         secure=settings.ENV == "production",
         samesite="strict",
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-        path="/api/auth",
+        path=REFRESH_COOKIE_PATH,
     )
+    response.delete_cookie("refresh_token", path=OLD_REFRESH_COOKIE_PATH)
 
     return TokenResponse(
         access_token=access_token,
@@ -164,7 +172,7 @@ async def refresh(
 
     response.set_cookie("refresh_token", raw_new, httponly=True,
                         secure=settings.ENV == "production", samesite="strict",
-                        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400, path="/api/auth")
+                        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400, path=REFRESH_COOKIE_PATH)
 
     return TokenResponse(access_token=access_token, role=role, name=full_name,
                          expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60)
@@ -174,9 +182,11 @@ async def refresh(
 async def logout(
     response: Response,
     request: Request,
-    current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    # No access key required: logout must still revoke the refresh token and
+    # clear the cookie after the 30-minute access key has expired. It only
+    # ever revokes the token in the caller's own cookie.
     raw_token = request.cookies.get("refresh_token")
     if raw_token:
         hashed = hashlib.sha256(raw_token.encode()).hexdigest()
@@ -187,7 +197,9 @@ async def logout(
         )
         await db.commit()
 
-    response.delete_cookie("refresh_token", path="/api/auth")
+    response.delete_cookie("refresh_token", path=REFRESH_COOKIE_PATH,
+                           httponly=True, secure=settings.ENV == "production", samesite="strict")
+    response.delete_cookie("refresh_token", path=OLD_REFRESH_COOKIE_PATH)
     return {"message": "Logged out"}
 
 

@@ -135,17 +135,25 @@ async def list_entries(
     await cursor.execute(sql, params)
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
-    entries = []
-    for r in rows:
-        e = dict(zip(cols, r))
+    entries = [dict(zip(cols, r)) for r in rows]
+    # Service lines for all listed bills in one query (was one query per
+    # bill: up to 501 round trips for a full page).
+    items_by_entry = {e["id"]: [] for e in entries}
+    ids = list(items_by_entry)
+    for start in range(0, len(ids), 500):   # Oracle allows 1000 items per IN list
+        chunk = ids[start:start + 500]
+        binds = ",".join(f":{i + 1}" for i in range(len(chunk)))
         await cursor.execute(
-            "SELECT id, service_name, price, qty, staff_id, staff_name, line_total, split_group FROM entry_items WHERE entry_id = :1",
-            [e["id"]]
+            f"""SELECT entry_id, id, service_name, price, qty, staff_id, staff_name, line_total, split_group
+                FROM entry_items WHERE entry_id IN ({binds}) ORDER BY entry_id, id""",
+            chunk
         )
-        item_rows = await cursor.fetchall()
         ic = [d[0].lower() for d in cursor.description]
-        e["items"] = [dict(zip(ic, ir)) for ir in item_rows]
-        entries.append(e)
+        for ir in await cursor.fetchall():
+            item = dict(zip(ic, ir))
+            items_by_entry[item.pop("entry_id")].append(item)
+    for e in entries:
+        e["items"] = items_by_entry[e["id"]]
     return entries
 
 

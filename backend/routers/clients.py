@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 import oracledb
 from backend.core.database import get_db
+from backend.core.ist import today_ist, now_ist
 from backend.core.security import get_current_user, require_admin
 from backend.schemas.schemas import ClientCreate, ClientUpdate, ClientOut
 from backend.services.whatsapp_service import send_whatsapp_template
@@ -243,16 +244,16 @@ async def register_nfc_card(
     if old_row:
         await cursor.execute(
             """UPDATE nfc_cards
-               SET membership_id=:1, status='Active', issued_date=SYSDATE, deactivated_at=NULL
+               SET membership_id=:1, status='Active', issued_date=:now_ist, deactivated_at=NULL
                WHERE id=:2""",
-            [mem_id, old_row[0]]
+            {"1": mem_id, "2": old_row[0], "now_ist": now_ist()}
         )
     else:
         await cursor.execute(
             """INSERT INTO nfc_cards (membership_id, card_uid, status, issued_date)
-               VALUES (:1, :2, 'Active', SYSDATE)
+               VALUES (:1, :2, 'Active', :now_ist)
                RETURNING id INTO :3""",
-            [mem_id, uid, cursor.var(oracledb.NUMBER)]
+            {"1": mem_id, "2": uid, "3": cursor.var(oracledb.NUMBER), "now_ist": now_ist()}
         )
     await db.commit()
     return {"registered": True, "card_uid": uid, "membership_id": mem_id}
@@ -371,13 +372,14 @@ async def expiry_notifications(
     await cursor.execute(
         """SELECT c.name, c.phone, m.membership_id, m.status,
                   TO_CHAR(m.expiry_date,'YYYY-MM-DD') as expiry_date,
-                  ROUND(m.expiry_date - SYSDATE) as days_remaining,
+                  ROUND(m.expiry_date - :now_ist) as days_remaining,
                   c.id as client_id, m.id as mem_id
            FROM memberships m
            JOIN clients c ON c.id=m.client_id
            WHERE m.status='Active'
-             AND m.expiry_date <= SYSDATE + 15
-           ORDER BY m.expiry_date ASC"""
+             AND m.expiry_date <= :now_ist + 15
+           ORDER BY m.expiry_date ASC""",
+        {"now_ist": now_ist()}
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
@@ -427,10 +429,10 @@ async def send_membership_expiry_whatsapp(
         raise HTTPException(status_code=400, detail="No phone number for this client")
     await cursor.execute(
         """SELECT membership_id, TO_CHAR(expiry_date,'YYYY-MM-DD'),
-                  GREATEST(0, ROUND(expiry_date - SYSDATE))
+                  GREATEST(0, ROUND(expiry_date - :now_ist))
            FROM memberships WHERE client_id=:1 AND status='Active'
            ORDER BY created_at DESC FETCH FIRST 1 ROW ONLY""",
-        [client_id]
+        {"1": client_id, "now_ist": now_ist()}
     )
     mem_row = await cursor.fetchone()
     if not mem_row:
@@ -465,11 +467,11 @@ async def send_membership_revisit_whatsapp(
     await cursor.execute(
         """SELECT m.membership_id,
                   TO_CHAR(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0),'YYYY-MM-DD') as visit_deadline,
-                  GREATEST(0, ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - SYSDATE)) as days_left
+                  GREATEST(0, ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - :now_ist)) as days_left
            FROM memberships m JOIN clients c ON c.id = m.client_id
            WHERE m.client_id=:1 AND m.status='Active'
            ORDER BY m.created_at DESC FETCH FIRST 1 ROW ONLY""",
-        [client_id]
+        {"1": client_id, "now_ist": now_ist()}
     )
     mem_row = await cursor.fetchone()
     if not mem_row:
@@ -686,7 +688,7 @@ async def create_membership(
     if await cursor.fetchone():
         raise HTTPException(status_code=400, detail="Client already has active membership")
 
-    start = date.today()
+    start = today_ist()
     # Use provided start_date if given
     if data.get('start_date'):
         try:
@@ -840,19 +842,19 @@ async def get_membership(
                   m.beauty_points,
                   m.lifetime_points,
                   m.notes,
-                  ROUND(m.expiry_date - SYSDATE) as days_remaining,
+                  ROUND(m.expiry_date - :now_ist) as days_remaining,
                   NVL((SELECT SUM(CASE WHEN l.entry_type='redeem' THEN -l.points ELSE l.points END)
                        FROM beauty_points_log l WHERE l.membership_id=m.id), m.beauty_points) as log_balance,
                   NVL((SELECT SUM(CASE WHEN l.entry_type!='redeem' THEN l.points ELSE 0 END)
                        FROM beauty_points_log l WHERE l.membership_id=m.id), 0) as log_earned,
                   NVL(m.grace_days,0) as grace_days,
                   TO_CHAR(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0),'YYYY-MM-DD') as visit_deadline,
-                  ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - SYSDATE) as visit_days_left
+                  ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - :now_ist) as visit_days_left
            FROM memberships m
            JOIN clients c ON c.id = m.client_id
            WHERE m.client_id=:1
            ORDER BY m.created_at DESC""",
-        [client_id]
+        {"1": client_id, "now_ist": now_ist()}
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
@@ -882,13 +884,13 @@ async def renew_membership(
     if not row:
         raise HTTPException(status_code=404, detail="No active membership found")
     mem_db_id = row[0]
-    new_expiry = (date.today() + timedelta(days=365)).strftime('%Y-%m-%d')
+    new_expiry = (today_ist() + timedelta(days=365)).strftime('%Y-%m-%d')
     await cursor.execute(
         """UPDATE memberships
            SET expiry_date=TO_DATE(:1,'YYYY-MM-DD'),
                start_date=TO_DATE(:2,'YYYY-MM-DD')
            WHERE id=:3""",
-        [new_expiry, date.today().strftime('%Y-%m-%d'), mem_db_id]
+        [new_expiry, today_ist().strftime('%Y-%m-%d'), mem_db_id]
     )
     await db.commit()
     return {"renewed": True, "new_expiry": new_expiry}

@@ -13,6 +13,7 @@ import oracledb
 
 from backend.core.config import settings
 from backend.core.database import get_db
+from backend.core.ist import today_ist, now_ist
 from backend.core.security import get_current_user, require_admin
 from backend.schemas.schemas import (
     AppointmentCreate, AppointmentOut,
@@ -261,7 +262,7 @@ async def list_staff(
 ):
     cursor = db.cursor()
     from datetime import date
-    today = date.today()
+    today = today_ist()
     month_start = today.strftime('%Y-%m-01')
     month_end = today.strftime('%Y-%m-') + str(today.day).zfill(2)
 
@@ -380,7 +381,7 @@ async def staff_month_detail(
     from datetime import date as _date
     import calendar
     if not month:
-        month = _date.today().strftime('%Y-%m')
+        month = today_ist().strftime('%Y-%m')
     yr, mo = int(month[:4]), int(month[5:7])
     days_in_month = calendar.monthrange(yr, mo)[1]
     month_start = f"{yr}-{mo:02d}-01"
@@ -1132,6 +1133,96 @@ async def _get_bridal(booking_id: int, cursor) -> dict:
     return booking
 
 
+async def _get_bridal_many(booking_ids: list, cursor) -> list:
+    """Same result as [await _get_bridal(i, cursor) for i in booking_ids],
+    in the same order, but with one query per table (bookings, functions
+    incl. add-ons, payments) for all ids instead of 3 queries per booking.
+    Uses exactly _get_bridal's queries and fallbacks, just with IN (...)."""
+    if not booking_ids:
+        return []
+    chunks = [booking_ids[i:i + 500] for i in range(0, len(booking_ids), 500)]  # Oracle: max 1000 per IN
+
+    async def run(variants, prefix=""):
+        """Run the first query variant that works (like _get_bridal's
+        try/except chain), over every chunk; return (cols, rows)."""
+        for n, sql in enumerate(variants):
+            try:
+                cols, rows = None, []
+                for chunk in chunks:
+                    binds = ",".join(f":{i + 1}" for i in range(len(chunk)))
+                    await cursor.execute(sql.replace("{IDS}", binds), chunk)
+                    rows += await cursor.fetchall()
+                    cols = [d[0].lower() for d in cursor.description]
+                return cols, rows
+            except oracledb.DatabaseError:
+                if n == len(variants) - 1:
+                    raise
+
+    b_cols, b_rows = await run([
+        """SELECT id, job_no, booking_type, client_name, phone, booking_date, wedding_date,
+                  venue, travel_address, reference, package_name, pkg_amount, transport, discount,
+                  advance_paid, balance_due, status, wa_sent, created_at, notes
+           FROM bridal_bookings WHERE id IN ({IDS})""",
+        """SELECT id, job_no, booking_type, client_name, phone, booking_date, wedding_date,
+                  venue, reference, package_name, pkg_amount, transport, discount,
+                  advance_paid, balance_due, status, wa_sent, created_at, notes
+           FROM bridal_bookings WHERE id IN ({IDS})""",
+        """SELECT id, job_no, booking_type, client_name, phone, wedding_date, venue,
+                  reference, package_name, pkg_amount, transport, discount, advance_paid,
+                  balance_due, status, wa_sent, created_at, notes
+           FROM bridal_bookings WHERE id IN ({IDS})""",
+    ])
+    bookings = {}
+    for r in b_rows:
+        b = dict(zip(b_cols, r))
+        b.setdefault("booking_date", None)
+        b.setdefault("travel_address", None)
+        b["functions"] = []
+        b["payments"] = []
+        bookings[b["id"]] = b
+
+    f_cols, f_rows = await run([
+        """SELECT booking_id AS bk__id, id, function_name, fn_date, fn_time, person_count, person_name,
+                  pkg_detail, artist_name, addon_item, addon_amount
+           FROM bridal_functions WHERE booking_id IN ({IDS}) ORDER BY booking_id, id""",
+        """SELECT booking_id AS bk__id, id, function_name, fn_date, fn_time, person_count, person_name,
+                  pkg_detail, artist_name
+           FROM bridal_functions WHERE booking_id IN ({IDS}) ORDER BY booking_id, id""",
+        """SELECT booking_id AS bk__id, id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_name
+           FROM bridal_functions WHERE booking_id IN ({IDS}) ORDER BY booking_id, id""",
+    ])
+    for r in f_rows:
+        f = dict(zip(f_cols, r))
+        bid = f.pop("bk__id")
+        f.setdefault("person_name", None)
+        if bid in bookings:
+            bookings[bid]["functions"].append(f)
+
+    try:
+        p_cols, p_rows = await run([
+            """SELECT booking_id AS bk__id, id, payment_type, amount, pay_method,
+                      TO_CHAR(payment_date,'YYYY-MM-DD') as payment_date, notes
+               FROM bridal_payments WHERE booking_id IN ({IDS}) ORDER BY booking_id, payment_date, id""",
+        ])
+        for r in p_rows:
+            p = dict(zip(p_cols, r))
+            bid = p.pop("bk__id")
+            if bid in bookings:
+                bookings[bid]["payments"].append(p)
+    except Exception:
+        pass  # bridal_payments table not migrated yet — degrade gracefully
+
+    result = []
+    for bid in booking_ids:
+        b = bookings.get(bid)
+        if b is None:
+            # deleted between the id list and this load: _get_bridal raised 404
+            raise HTTPException(404, "Bridal booking not found")
+        b["pdf_token"] = _bridal_pdf_token(bid)
+        result.append(b)
+    return result
+
+
 async def _recalc_bridal_balance(cursor, booking_id: int) -> float:
     """Recompute and persist a booking's balance_due from its current
     pkg_amount/transport/discount/advance_paid plus the live sum of its
@@ -1437,7 +1528,7 @@ async def list_bridal(
     sql += " ORDER BY created_at DESC"
     await cursor.execute(sql, params)
     ids = [r[0] for r in await cursor.fetchall()]
-    return [await _get_bridal(bid, cursor) for bid in ids]
+    return await _get_bridal_many(ids, cursor)
 
 
 @bridal_router.post("", response_model=BridalOut, status_code=201)
@@ -1454,7 +1545,7 @@ async def create_bridal(
     addon_total = sum(float(fn.addon_amount or 0) for fn in data.functions)
     balance = max(0, data.pkg_amount + data.transport + addon_total - data.discount - data.advance_paid)
     wd = str(data.wedding_date) if data.wedding_date else None
-    bd = str(data.booking_date) if data.booking_date else date.today().strftime('%Y-%m-%d')
+    bd = str(data.booking_date) if data.booking_date else today_ist().strftime('%Y-%m-%d')
 
     try:
         await cursor.execute(
@@ -1532,7 +1623,7 @@ async def create_bridal(
             import oracledb as _oracledb
             # Use booking_date if provided, else today
             booking_dt = data.booking_date
-            entry_date_str = booking_dt.strftime('%Y-%m-%d') if booking_dt else _date.today().strftime('%Y-%m-%d')
+            entry_date_str = booking_dt.strftime('%Y-%m-%d') if booking_dt else today_ist().strftime('%Y-%m-%d')
             btype = data.booking_type or 'Bride'
             client_label = f"{data.client_name} (Bridal Advance - {btype})"
             adv_inv = f"BR-ADV-{new_id}"
@@ -2010,7 +2101,7 @@ async def edit_bridal(
             client_name = data.get('client_name') or prev_client_name
             phone = data.get('phone', prev_phone)
             entry_bkd = data.get('booking_date') or (str(prev_booking_date)[:10] if prev_booking_date else None)
-            entry_date_str = entry_bkd or date.today().strftime('%Y-%m-%d')
+            entry_date_str = entry_bkd or today_ist().strftime('%Y-%m-%d')
             btype = prev_type or 'Bride'
 
             cl_id = None
@@ -2153,7 +2244,7 @@ async def record_advance_payment(
     # Mirror into daily_entries so this due payment shows up in daily/monthly
     # revenue reports, not just on the bridal booking itself.
     try:
-        edate = entry_date or date.today().strftime('%Y-%m-%d')
+        edate = entry_date or today_ist().strftime('%Y-%m-%d')
         cl_id = None
         if phone:
             await cursor.execute(
@@ -2200,7 +2291,7 @@ async def record_advance_payment(
                    (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
                VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7)""",
             [booking_id, pay_type, amount, pay_method,
-             entry_date or date.today().strftime('%Y-%m-%d'),
+             entry_date or today_ist().strftime('%Y-%m-%d'),
              f"Balance after this payment: {new_balance}",
              int(current_user["id"])]
         )
@@ -2229,7 +2320,7 @@ async def get_dashboard(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    today = date.today()
+    today = today_ist()
     today_str = str(today)
 
     await cursor.execute(
@@ -2291,9 +2382,9 @@ async def revenue_stats(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    today_str = str(date.today())
-    month_str = date.today().strftime("%Y-%m")
-    year_str = date.today().strftime("%Y")
+    today_str = str(today_ist())
+    month_str = today_ist().strftime("%Y-%m")
+    year_str = today_ist().strftime("%Y")
 
     async def scalar(sql, params=None, multi=False):
         await cursor.execute(sql, params or [])
@@ -2388,7 +2479,7 @@ async def revenue_daily(
 
 @revenue_router.get("/monthly")
 async def revenue_monthly(
-    year: str = Query(default=str(date.today().year)),
+    year: str = Query(default=str(today_ist().year)),
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
@@ -2466,8 +2557,8 @@ async def reports_summary(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    month_str = date.today().strftime("%Y-%m")
-    year_str = date.today().strftime("%Y")
+    month_str = today_ist().strftime("%Y-%m")
+    year_str = today_ist().strftime("%Y")
 
     async def sc(sql, p=None):
         await cursor.execute(sql, p or [])
@@ -2541,7 +2632,7 @@ async def staff_performance(
         yr, mo = month.split('-')
         month_start = f"{yr}-{mo}-01"
     else:
-        today = _date.today()
+        today = today_ist()
         month_start = today.strftime('%Y-%m-01')
         month = today.strftime('%Y-%m')
     yr_i, mo_i = int(month_start[:4]), int(month_start[5:7])
@@ -2657,14 +2748,15 @@ async def membership_expiry_alerts(
     await cursor.execute(
         """SELECT c.name, c.phone, m.membership_id, m.status,
                   TO_CHAR(m.expiry_date,'YYYY-MM-DD') as expiry_date,
-                  ROUND(m.expiry_date - SYSDATE) as days_remaining,
+                  ROUND(m.expiry_date - :now_ist) as days_remaining,
                   c.id as client_id, m.id as mem_id,
                   m.beauty_points
            FROM memberships m
            JOIN clients c ON c.id=m.client_id
            WHERE m.status='Active'
-             AND m.expiry_date <= SYSDATE + 15
-           ORDER BY m.expiry_date ASC"""
+             AND m.expiry_date <= :now_ist + 15
+           ORDER BY m.expiry_date ASC""",
+        {"now_ist": now_ist()}
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
@@ -2679,50 +2771,30 @@ async def membership_inactivity_alerts(
     """
     Exclusive members must visit at least once every 2 months (60 days) or
     their membership is automatically discontinued and they revert to a
-    Regular client. Warns 15 days before that deadline; auto-converts once
-    the deadline has passed (checked whenever this endpoint is called).
-    """
-    cursor = db.cursor()
+    Regular client. Warns 15 days before that deadline.
 
-    # Auto-discontinue memberships whose last visit was 60+ days ago.
-    # Uses whichever is MOST RECENT of: the client's last visit, the
-    # membership's own start_date, or the membership row's updated_at.
-    # Without the start_date/updated_at fallbacks, a reactivated membership
-    # would still get judged by the client's old stale last_visit (which is,
-    # by definition, already 60+ days old — that's why they were
-    # discontinued in the first place), auto-discontinuing it again on the
-    # very next check. updated_at is the extra safety net: it's always set
-    # to the exact moment of reactivation regardless of what start_date was
-    # actually submitted on that form (e.g. if it was mistakenly left/reset
-    # to an old date), so a just-touched membership always gets a fresh
-    # 60-day window either way.
-    # grace_days (staff-granted, per-client, see /membership/grace-period)
-    # pushes this deadline out further for that one client only — 0 for
-    # everyone else, so this is a no-op unless someone was actually granted
-    # extra days.
+    Read-only: the discontinuing itself runs once a night in the scheduler
+    (run_membership_inactivity_job, 00:30 India time) with the same rule. It
+    used to happen here, on every app open. "discontinued" now lists the
+    members that job stopped in the last 24 hours (it stamps updated_at), so
+    the screen can still show its one-time notice.
+    """
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    cursor = db.cursor()
+    # updated_at is stamped by the database's UTC clock, so compare in UTC.
+    since_utc = (_dt.now(_tz.utc) - _td(days=1)).replace(tzinfo=None)
     await cursor.execute(
         """SELECT m.id, c.id, c.name
            FROM memberships m
            JOIN clients c ON c.id = m.client_id
-           WHERE m.status = 'Active'
-             AND GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) <= SYSDATE - 60 - NVL(m.grace_days,0)"""
+           WHERE m.status = 'Discontinued'
+             AND m.notes LIKE '%[Auto-discontinued: no visit in 2 months]%'
+             AND m.updated_at >= :since_utc
+           ORDER BY m.id""",
+        {"since_utc": since_utc}
     )
-    to_discontinue = await cursor.fetchall()
-    discontinued = []
-    for mem_id, client_id, name in to_discontinue:
-        await cursor.execute(
-            """UPDATE memberships SET status='Discontinued',
-                   notes = NVL(notes,'') || ' [Auto-discontinued: no visit in 2 months]'
-               WHERE id=:1""",
-            [mem_id]
-        )
-        await cursor.execute(
-            "UPDATE clients SET client_type='Regular' WHERE id=:1",
-            [client_id]
-        )
-        discontinued.append({"client_id": client_id, "name": name})
-    if to_discontinue:
-        await db.commit()
+    discontinued = [{"client_id": cid, "name": name, "membership_db_id": mid}
+                    for mid, cid, name in await cursor.fetchall()]
 
     # Warn about still-Active members approaching the 60-day deadline. Uses
     # the same GREATEST(last_visit, start_date, updated_at) baseline as the
@@ -2733,12 +2805,13 @@ async def membership_inactivity_alerts(
         """SELECT c.name, c.phone, m.membership_id, c.id as client_id,
                   TO_CHAR(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at),'YYYY-MM-DD') as last_visit,
                   TO_CHAR(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0),'YYYY-MM-DD') as visit_deadline,
-                  ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - SYSDATE) as days_left
+                  ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - :now_ist) as days_left
            FROM memberships m
            JOIN clients c ON c.id = m.client_id
            WHERE m.status = 'Active'
-             AND GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) <= SYSDATE - 45
-           ORDER BY days_left ASC"""
+             AND GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) <= :now_ist - 45
+           ORDER BY days_left ASC""",
+        {"now_ist": now_ist()}
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]

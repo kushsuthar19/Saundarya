@@ -21,18 +21,35 @@ Each also checks wa_log first so a server restart or manual re-trigger on
 the same day can't double-send the same client.
 """
 import asyncio
+import fcntl
 import logging
+import os
 import sys
+import tempfile
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from backend.core.config import settings
 from backend.core.database import get_connection
+from backend.core.ist import today_ist, now_ist, ist_day_utc_bounds
 from backend.services.whatsapp_service import send_whatsapp_template
 
 logger = logging.getLogger(__name__)
 
-_scheduler = AsyncIOScheduler()
+# Cron times below are India time (the server clock is UTC).
+_scheduler = AsyncIOScheduler(timezone="Asia/Kolkata")
+
+# Only one app process may run the scheduler, however many workers uvicorn
+# starts (otherwise every job, and every WhatsApp message, runs once per
+# worker). Each worker tries a non-blocking exclusive lock on this file; the
+# one that gets it runs the scheduler and holds the lock until it exits. The
+# OS releases the lock automatically if that worker dies, and the others
+# retry every LOCK_RETRY_SECONDS, so one of them takes over.
+SCHEDULER_LOCK_FILE = os.environ.get(
+    "SCHEDULER_LOCK_FILE", os.path.join(tempfile.gettempdir(), "saundarya-scheduler.lock"))
+LOCK_RETRY_SECONDS = 60
+_lock_fd: int | None = None
+_retry_task: asyncio.Task | None = None
 
 
 async def _run_in_subprocess(job_name: str):
@@ -43,6 +60,7 @@ async def _run_in_subprocess(job_name: str):
     ~13 seconds and killing the job before it could finish. Running each
     job in a subprocess means a crash there only kills that subprocess —
     the web server keeps serving requests untouched either way."""
+    logger.info(f"Scheduled job '{job_name}' starting (scheduler pid {os.getpid()}).")
     try:
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "backend.scripts.run_scheduled_job", job_name,
@@ -66,15 +84,19 @@ async def _winback_subprocess(): await _run_in_subprocess("winback")
 async def _membership_expiry_subprocess(): await _run_in_subprocess("membership_expiry")
 async def _auto_day_off_subprocess(): await _run_in_subprocess("auto_day_off")
 async def _bridal_auto_complete_subprocess(): await _run_in_subprocess("bridal_auto_complete")
+async def _membership_inactivity_subprocess(): await _run_in_subprocess("membership_inactivity")
 
 
 async def _already_sent_today(cursor, client_id, template_key: str) -> bool:
     if not client_id:
         return False
+    # sent_at is stamped by the database's UTC clock (DEFAULT SYSTIMESTAMP),
+    # so "today" is the India day expressed as a UTC range.
+    day_start, day_end = ist_day_utc_bounds(today_ist())
     await cursor.execute(
         """SELECT COUNT(*) FROM wa_log
-           WHERE client_id=:1 AND template_key=:2 AND TRUNC(sent_at)=TRUNC(SYSDATE)""",
-        [client_id, template_key]
+           WHERE client_id=:1 AND template_key=:2 AND sent_at >= :day_start AND sent_at < :day_end""",
+        {"1": client_id, "2": template_key, "day_start": day_start, "day_end": day_end}
     )
     row = await cursor.fetchone()
     return bool(row and row[0] > 0)
@@ -90,7 +112,8 @@ async def run_winback_job():
                 """SELECT id, name, phone FROM clients
                    WHERE phone IS NOT NULL
                      AND last_visit IS NOT NULL
-                     AND TRUNC(SYSDATE) - TRUNC(last_visit) = 60"""
+                     AND :today_ist - TRUNC(last_visit) = 60""",
+                {"today_ist": today_ist()}
             )
             rows = await cursor.fetchall()
             sent = 0
@@ -121,7 +144,8 @@ async def run_winback_30_job():
                 """SELECT id, name, phone FROM clients
                    WHERE phone IS NOT NULL
                      AND last_visit IS NOT NULL
-                     AND TRUNC(SYSDATE) - TRUNC(last_visit) = 30"""
+                     AND :today_ist - TRUNC(last_visit) = 30""",
+                {"today_ist": today_ist()}
             )
             rows = await cursor.fetchall()
             # The approved template has an Image header, so a media URL is
@@ -154,13 +178,14 @@ async def run_membership_expiry_job():
             cursor = db.cursor()
             await cursor.execute(
                 """SELECT c.id, c.name, c.phone,
-                          TRUNC(m.expiry_date) - TRUNC(SYSDATE) as days_left
+                          TRUNC(m.expiry_date) - :today_ist as days_left
                    FROM memberships m
                    JOIN clients c ON c.id = m.client_id
                    WHERE m.status = 'Active'
                      AND c.phone IS NOT NULL
                      AND m.expiry_date IS NOT NULL
-                     AND TRUNC(m.expiry_date) - TRUNC(SYSDATE) IN (7, 3, 0)"""
+                     AND TRUNC(m.expiry_date) - :today_ist IN (7, 3, 0)""",
+                {"today_ist": today_ist()}
             )
             rows = await cursor.fetchall()
             sent = 0
@@ -191,26 +216,29 @@ async def run_auto_day_off_job():
     try:
         async with get_connection() as db:
             cursor = db.cursor()
+            today = today_ist()
             try:
                 await cursor.execute(
                     """SELECT COUNT(*) FROM attendance
-                       WHERE TRUNC(att_date)=TRUNC(SYSDATE)
-                         AND (is_present=1 OR in_time IS NOT NULL OR morning_in_time IS NOT NULL)"""
+                       WHERE TRUNC(att_date)=:today_ist
+                         AND (is_present=1 OR in_time IS NOT NULL OR morning_in_time IS NOT NULL)""",
+                    {"today_ist": today}
                 )
             except Exception:
                 # Fallback if morning_in_time column doesn't exist yet
                 await cursor.execute(
                     """SELECT COUNT(*) FROM attendance
-                       WHERE TRUNC(att_date)=TRUNC(SYSDATE)
-                         AND (is_present=1 OR in_time IS NOT NULL)"""
+                       WHERE TRUNC(att_date)=:today_ist
+                         AND (is_present=1 OR in_time IS NOT NULL)""",
+                    {"today_ist": today}
                 )
             row = await cursor.fetchone()
             if row and row[0] > 0:
                 return  # someone showed up — not a closure day
-            await cursor.execute("SELECT 1 FROM day_off_dates WHERE off_date=TRUNC(SYSDATE)")
+            await cursor.execute("SELECT 1 FROM day_off_dates WHERE off_date=:today_ist", {"today_ist": today})
             if await cursor.fetchone():
                 return  # already marked (e.g. admin's manual toggle)
-            await cursor.execute("INSERT INTO day_off_dates (off_date) VALUES (TRUNC(SYSDATE))")
+            await cursor.execute("INSERT INTO day_off_dates (off_date) VALUES (:today_ist)", {"today_ist": today})
             await db.commit()
             logger.info("Auto Day Off: no punches by 6 PM, marked today as a business closure.")
     except Exception as e:
@@ -233,7 +261,8 @@ async def run_bridal_auto_complete_job():
                    SET status='Completed', updated_at=SYSTIMESTAMP
                    WHERE status='Active'
                      AND wedding_date IS NOT NULL
-                     AND TRUNC(wedding_date) < TRUNC(SYSDATE)"""
+                     AND TRUNC(wedding_date) < :today_ist""",
+                {"today_ist": today_ist()}
             )
             count = cursor.rowcount
             await db.commit()
@@ -242,11 +271,66 @@ async def run_bridal_auto_complete_job():
         logger.error(f"Bridal auto-complete job failed: {e}")
 
 
-def start_scheduler():
-    """Call once from main.py's lifespan on startup."""
-    if _scheduler.running:
-        return
-    # 08:55 / 09:00 / 09:05 local server time — staggered a few minutes
+async def run_membership_inactivity_job():
+    """Exclusive members with no visit in 60 days (+ their grace_days) are
+    discontinued and moved back to Regular. Exactly the rule, queries and
+    updates GET /dashboard/membership-inactivity used to run on every app
+    open; now once a night. Uses whichever is MOST RECENT of the client's
+    last visit, the membership's start_date, or its updated_at (so a
+    just-reactivated membership gets a fresh 60-day window)."""
+    try:
+        async with get_connection() as db:
+            cursor = db.cursor()
+            await cursor.execute(
+                """SELECT m.id, c.id, c.name
+                   FROM memberships m
+                   JOIN clients c ON c.id = m.client_id
+                   WHERE m.status = 'Active'
+                     AND GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) <= :now_ist - 60 - NVL(m.grace_days,0)""",
+                {"now_ist": now_ist()}
+            )
+            to_discontinue = await cursor.fetchall()
+            for mem_id, client_id, name in to_discontinue:
+                await cursor.execute(
+                    # updated_at marks when the night job stopped it, so the
+                    # app can show the "auto-discontinued" notice once.
+                    """UPDATE memberships SET status='Discontinued',
+                           notes = NVL(notes,'') || ' [Auto-discontinued: no visit in 2 months]',
+                           updated_at = SYSTIMESTAMP
+                       WHERE id=:1""",
+                    [mem_id]
+                )
+                await cursor.execute(
+                    "UPDATE clients SET client_type='Regular' WHERE id=:1",
+                    [client_id]
+                )
+            if to_discontinue:
+                await db.commit()
+            logger.info(f"Membership inactivity job: {len(to_discontinue)} membership(s) discontinued"
+                        + (f" (membership ids {[r[0] for r in to_discontinue]})" if to_discontinue else "") + ".")
+    except Exception as e:
+        logger.error(f"Membership inactivity job failed: {e}")
+
+
+def _try_lock() -> bool:
+    """Non-blocking attempt to become the one scheduler process."""
+    global _lock_fd
+    if _lock_fd is not None:
+        return True
+    fd = os.open(SCHEDULER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return False
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+    _lock_fd = fd
+    return True
+
+
+def _add_jobs_and_start():
+    # 08:55 / 09:00 / 09:05 India time — staggered a few minutes
     # apart so the jobs don't compete for DB connections at the exact same
     # tick.
     _scheduler.add_job(_winback_30_subprocess, CronTrigger(hour=8, minute=55), id="wa_winback_30", replace_existing=True)
@@ -254,11 +338,44 @@ def start_scheduler():
     _scheduler.add_job(_membership_expiry_subprocess, CronTrigger(hour=9, minute=5), id="wa_membership_expiry", replace_existing=True)
     _scheduler.add_job(_auto_day_off_subprocess, CronTrigger(hour=18, minute=0), id="auto_day_off", replace_existing=True)
     _scheduler.add_job(_bridal_auto_complete_subprocess, CronTrigger(hour=0, minute=15), id="bridal_auto_complete", replace_existing=True)
+    _scheduler.add_job(_membership_inactivity_subprocess, CronTrigger(hour=0, minute=30), id="membership_inactivity", replace_existing=True)
     _scheduler.start()
-    logger.info("WhatsApp reminder scheduler started (winback 08:55/09:00, membership expiry 09:05, auto day-off 18:00, bridal auto-complete 00:15 daily).")
+    logger.info(f"WhatsApp reminder scheduler started in pid {os.getpid()} (winback 08:55/09:00, membership expiry 09:05, auto day-off 18:00, bridal auto-complete 00:15, membership inactivity 00:30 daily).")
+
+
+async def _retry_lock_forever():
+    """Workers that didn't get the lock keep trying, so the scheduler moves
+    to another worker if the one running it dies."""
+    while True:
+        await asyncio.sleep(LOCK_RETRY_SECONDS)
+        if _try_lock():
+            _add_jobs_and_start()
+            return
+
+
+def start_scheduler():
+    """Call once from main.py's lifespan on startup (in every worker)."""
+    global _retry_task
+    if _scheduler.running:
+        return
+    if _try_lock():
+        _add_jobs_and_start()
+    else:
+        logger.info(f"Scheduler already running in another worker; pid {os.getpid()} will not start it (retries every {LOCK_RETRY_SECONDS}s).")
+        _retry_task = asyncio.get_running_loop().create_task(_retry_lock_forever())
 
 
 def stop_scheduler():
     """Call once from main.py's lifespan on shutdown."""
+    global _lock_fd, _retry_task
+    if _retry_task is not None:
+        _retry_task.cancel()
+        _retry_task = None
     if _scheduler.running:
         _scheduler.shutdown(wait=False)
+    if _lock_fd is not None:
+        try:
+            fcntl.flock(_lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(_lock_fd)
+            _lock_fd = None
