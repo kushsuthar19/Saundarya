@@ -31,7 +31,8 @@ from backend.routers.main_routers import (
     dash_router, revenue_router, reports_router, salary_router,
     svc_router, inquiry_router    # ← add inquiry_router here
 )
-from backend.routers.adms_router import adms_router
+from backend.routers.adms_router import adms_router, log_adms_config
+from backend.routers.auth import log_section_pw_config
 from backend.services.scheduler import start_scheduler, stop_scheduler
 
 # ── Logging ───────────────────────────────────────────────
@@ -47,6 +48,8 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     logger.info("Starting Saundarya backend...")
     await init_pool()
+    log_adms_config()
+    log_section_pw_config()
     # Create PDF temp dir
     os.makedirs(settings.PDF_DIR, exist_ok=True)
     # Create admin-uploaded files dir (service booklet PDF, etc.)
@@ -166,13 +169,10 @@ if os.path.exists(FRONTEND_DIR):
 # ── Global error handlers ─────────────────────────────────
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    logger.error(f"422 Validation error on {request.method} {request.url.path}: {exc.errors()}")
-    # Try to log the request body
-    try:
-        body = await request.body()
-        logger.error(f"Request body: {body.decode()[:500]}")
-    except Exception:
-        pass
+    # Log only which fields failed, never the body or the values (they can
+    # hold passwords, phone numbers, amounts). The answer below is unchanged.
+    fields = sorted({".".join(str(p) for p in e.get("loc", ())) for e in exc.errors()})
+    logger.error(f"422 Validation error on {request.method} {request.url.path}: fields {fields}")
     return JSONResponse(
         status_code=422,
         content={"detail": exc.errors(), "body": str(exc.body)[:200] if hasattr(exc, 'body') else None},

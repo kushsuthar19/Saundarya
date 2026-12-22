@@ -2,18 +2,26 @@
 Authentication endpoints.
 """
 import hashlib
+import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 import oracledb
 
 from backend.core.database import get_db
+import hmac
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
 from backend.core.security import (
     verify_password, create_access_token, create_refresh_token,
-    get_current_user, check_rate_limit, hash_password
+    get_current_user, check_rate_limit, hash_password, require_admin
 )
 from backend.core.config import settings
 from backend.schemas.schemas import LoginRequest, TokenResponse, RefreshRequest, ChangePasswordRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -47,14 +55,19 @@ async def login(
         [req.username]
     )
     row = await cursor.fetchone()
+    # Unknown user, deactivated account and wrong password all get the same
+    # answer, so the login box can't be used to find out which usernames
+    # exist. The real reason goes to the server log only.
     if not row:
+        logger.warning(f"Login failed from {ip}: unknown username")
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     user_id, username, full_name, hashed_pw, role, is_active, failed_logins, locked_until = row
 
     # Check active
     if not is_active:
-        raise HTTPException(status_code=401, detail="Account deactivated")
+        logger.warning(f"Login failed from {ip}: user id {user_id} is deactivated")
+        raise HTTPException(status_code=401, detail="Invalid credentials")
 
     # Check lockout
     if locked_until and datetime.now(timezone.utc) < locked_until.replace(tzinfo=timezone.utc):
@@ -73,6 +86,7 @@ async def login(
             [new_fails, user_id]
         )
         await db.commit()
+        logger.warning(f"Login failed from {ip}: wrong password for user id {user_id} ({new_fails} in a row)")
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     # Reset failed logins
@@ -225,3 +239,90 @@ async def change_password(
 @router.get("/me")
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
+
+
+# ── Section passwords (Staff / Revenue / Reports / Attendance) ───────────
+# These used to be plain text inside index.html. Now the page asks the
+# server. Starting values come from .env (SECTION_PW_*); once the owner
+# saves a new one it is stored bcrypt-hashed in SYSTEM_CONFIG and wins.
+SECTIONS = {
+    "staff": "SECTION_PW_STAFF",
+    "revenue": "SECTION_PW_REVENUE",
+    "reports": "SECTION_PW_REPORTS",
+    "att": "SECTION_PW_ATTENDANCE",
+}
+
+
+def log_section_pw_config() -> None:
+    """Called once at startup: name (never show) any missing starting password."""
+    missing = [name for name in SECTIONS.values() if not getattr(settings, name)]
+    if missing:
+        logger.warning(f"Section password settings not set: {', '.join(missing)} "
+                       "(those sections can only be opened after the owner saves a new password)")
+
+
+class SectionCheck(BaseModel):
+    section: str
+    password: str = Field("", max_length=200)
+
+
+class SectionPasswords(BaseModel):
+    # Empty / missing = keep that section's current password.
+    staff: Optional[str] = Field(None, max_length=200)
+    revenue: Optional[str] = Field(None, max_length=200)
+    reports: Optional[str] = Field(None, max_length=200)
+    att: Optional[str] = Field(None, max_length=200)
+
+
+@router.post("/section-check")
+async def section_check(
+    data: SectionCheck,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(f"section:{ip}", settings.RATE_LIMIT_LOGIN, 60):
+        raise HTTPException(status_code=429, detail="Too many attempts. Try again in 1 minute.")
+    key = SECTIONS.get(data.section)
+    if key is None:
+        raise HTTPException(status_code=400, detail="Unknown section")
+    cursor = db.cursor()
+    await cursor.execute("SELECT config_value FROM system_config WHERE config_key = :1", [key])
+    row = await cursor.fetchone()
+    if row and row[0]:
+        ok = verify_password(data.password, row[0])
+    else:
+        expected = getattr(settings, key)
+        ok = bool(expected) and hmac.compare_digest(data.password.encode(), expected.encode())
+    if not ok:
+        logger.warning(f"Wrong section password for '{data.section}' from {ip} (user id {current_user['id']})")
+    return {"ok": ok}
+
+
+@router.post("/section-passwords")
+async def save_section_passwords(
+    data: SectionPasswords,
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Owner only (admin role, checked here on the server)."""
+    cursor = db.cursor()
+    changed = []
+    for section, key in SECTIONS.items():
+        new_pw = getattr(data, section)
+        if not new_pw:
+            continue
+        await cursor.execute(
+            """MERGE INTO system_config t
+               USING (SELECT :k AS config_key FROM dual) s
+               ON (t.config_key = s.config_key)
+               WHEN MATCHED THEN UPDATE SET config_value = :v, updated_by = :u, updated_at = SYSTIMESTAMP
+               WHEN NOT MATCHED THEN INSERT (config_key, config_value, updated_by, updated_at)
+                                     VALUES (:k, :v, :u, SYSTIMESTAMP)""",
+            {"k": key, "v": hash_password(new_pw), "u": int(current_user["id"])}
+        )
+        changed.append(section)
+    await db.commit()
+    logger.info(f"Section passwords changed by user id {current_user['id']}: {changed}")
+    return {"updated": changed}

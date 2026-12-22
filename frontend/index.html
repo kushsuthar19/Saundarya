@@ -1892,12 +1892,12 @@ table tbody tr:hover td{background:var(--bg2)}
     <button class="modal-close" onclick="v('pw-change-modal').classList.remove('show')"><i class="fas fa-times"></i></button>
     <div style="padding:24px">
       <div class="pw-title" style="font-family:'Cormorant Garamond',serif;font-size:20px;font-weight:600;color:var(--ink);margin-bottom:4px"><i class="fas fa-key" style="color:var(--gold)"></i> Change Passwords</div>
-      <p style="font-size:11px;color:var(--ink4);margin-bottom:16px">All passwords shown for reference. Change as needed.</p>
+      <p style="font-size:11px;color:var(--ink4);margin-bottom:16px">Type a new password only for the ones you want to change.</p>
       <div style="display:flex;flex-direction:column;gap:12px">
-        <div class="fl"><label><i class="fas fa-users-cog" style="color:var(--emerald)"></i>Staff Password</label><input type="text" id="pw-staff" value="STAFF2024"></div>
-        <div class="fl"><label><i class="fas fa-chart-bar" style="color:var(--amber)"></i>Revenue Password</label><input type="text" id="pw-revenue" value="REV@786"></div>
-        <div class="fl"><label><i class="fas fa-chart-pie" style="color:var(--gold)"></i>Reports Password</label><input type="text" id="pw-reports" value="RPT#2024"></div>
-        <div class="fl"><label><i class="fas fa-clipboard-check" style="color:var(--teal)"></i>Attendance PIN</label><input type="text" id="pw-att" value="ATT123"></div>
+        <div class="fl"><label><i class="fas fa-users-cog" style="color:var(--emerald)"></i>Staff Password</label><input type="text" id="pw-staff" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
+        <div class="fl"><label><i class="fas fa-chart-bar" style="color:var(--amber)"></i>Revenue Password</label><input type="text" id="pw-revenue" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
+        <div class="fl"><label><i class="fas fa-chart-pie" style="color:var(--gold)"></i>Reports Password</label><input type="text" id="pw-reports" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
+        <div class="fl"><label><i class="fas fa-clipboard-check" style="color:var(--teal)"></i>Attendance PIN</label><input type="text" id="pw-att" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
       </div>
       <div class="ar"><button class="btn btn-gold" onclick="savePwChanges()"><i class="fas fa-save"></i>Save Changes</button></div>
     </div>
@@ -2017,7 +2017,6 @@ table tbody tr:hover td{background:var(--bg2)}
 // CORE DB & UTILS
 // ════════════════════════════════
 const DB={appts:[],bridal:[],entries:[],clients:[],staff:[],att:{},attTimes:{},inv:1001,lastEntry:null};
-let PASSWORDS={staff:"STAFF2024",revenue:"REV@786",reports:"RPT#2024",att:"ATT123"};
 const UNLOCKED={staff:false,revenue:false,reports:false,att:false};
 const fmt=n=>"₹"+Math.round(n).toLocaleString("en-IN");
 // 'HH:MM' (24-hour, straight from an <input type=time>) -> 'h:mm AM/PM'
@@ -2098,9 +2097,15 @@ function goPw(btn,id){
 // ════════════════════════════════
 // PASSWORD
 // ════════════════════════════════
-function checkPw(id){
+// Section passwords are checked by the server (POST /auth/section-check);
+// the page no longer contains them.
+async function sectionPwOk(section,password){
+  const r=await apiCall('POST','/auth/section-check',{section,password});
+  return !!(r&&r.ok);
+}
+async function checkPw(id){
   const inp=v(id+"-pw");if(!inp)return;
-  if(inp.value===PASSWORDS[id]){
+  if(await sectionPwOk(id,inp.value)){
     UNLOCKED[id]=true;
     v(id+"-gate").style.display="none";
     v(id+"-content").style.display="block";
@@ -2115,9 +2120,9 @@ function checkPw(id){
     setTimeout(()=>err.style.display="none",3500);
   }
 }
-function checkAttPin(){
+async function checkAttPin(){
   const inp=v("att-pin");
-  if(inp.value===PASSWORDS.att){
+  if(await sectionPwOk('att',inp.value)){
     UNLOCKED.att=true;
     v("att-pw-gate").style.display="none";
     v("att-content").style.display="block";
@@ -2143,11 +2148,14 @@ function togglePwVis(inpId,btn){
   else{inp.type="password";btn.innerHTML='<i class="fas fa-eye"></i> Show password';}
 }
 function openPwChange(){v("pw-change-modal").classList.add("show");toggleProfile();}
-function savePwChanges(){
-  PASSWORDS.staff=v("pw-staff").value||PASSWORDS.staff;
-  PASSWORDS.revenue=v("pw-revenue").value||PASSWORDS.revenue;
-  PASSWORDS.reports=v("pw-reports").value||PASSWORDS.reports;
-  PASSWORDS.att=v("pw-att").value||PASSWORDS.att;
+async function savePwChanges(){
+  // Saved on the server (owner only), so the change survives a reload.
+  const ids={staff:"pw-staff",revenue:"pw-revenue",reports:"pw-reports",att:"pw-att"};
+  const body={};
+  for(const [k,id] of Object.entries(ids)){const val=v(id).value;if(val)body[k]=val;}
+  const r=await apiCall('POST','/auth/section-passwords',body);
+  if(!r)return;   // apiCall already showed the error (e.g. owner only)
+  Object.values(ids).forEach(id=>v(id).value="");
   v("pw-change-modal").classList.remove("show");
   toast('<i class="fas fa-check" style="color:var(--emerald)"></i> Passwords updated!',"var(--emerald)");
 }
@@ -8199,7 +8207,6 @@ function clearBridalFilters(){
     </div>
     <div id="lm-err" style="display:none;background:var(--rose-l);color:var(--rose);border:1px solid var(--rose-b);border-radius:var(--r6);padding:8px 12px;font-size:12px;margin-bottom:12px;text-align:center"></div>
     <button id="lm-btn" onclick="doLogin()" style="width:100%;background:var(--emerald);color:#fff;border:none;border-radius:var(--r8);padding:12px;font-size:13px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;display:flex;align-items:center;justify-content:center;gap:8px"><i class="fas fa-sign-in-alt"></i> Login</button>
-    <div style="text-align:center;margin-top:14px;font-size:10px;color:var(--ink4)">Default: admin / Admin@Saundarya2024</div>
   </div>
 </div>
 <!-- INVOICE MODAL -->

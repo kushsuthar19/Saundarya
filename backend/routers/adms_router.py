@@ -24,6 +24,7 @@ from datetime import datetime
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
+from backend.core.config import settings
 from backend.core.database import get_connection
 
 logger = logging.getLogger(__name__)
@@ -35,8 +36,35 @@ def _ok() -> PlainTextResponse:
     return PlainTextResponse("OK")
 
 
+def _allowed_sns() -> set[str]:
+    return {x.strip().upper() for x in settings.ADMS_DEVICE_SN.split(",") if x.strip()}
+
+
+def log_adms_config() -> None:
+    """Called once at startup."""
+    if not _allowed_sns():
+        logger.warning("ADMS_DEVICE_SN not set – machine address is open")
+
+
+def _refused(request: Request) -> PlainTextResponse | None:
+    """None if this device may talk to us. Otherwise the refusal: an error
+    status, so a real but mis-listed machine keeps its punches and retries
+    (after ErrorDelay) instead of deleting them as if they were saved."""
+    allowed = _allowed_sns()
+    if not allowed:
+        return None  # setting not configured: open, exactly as before
+    sn = request.query_params.get("SN", "").strip().upper()
+    if sn in allowed:
+        return None
+    ip = request.client.host if request.client else "unknown"
+    logger.warning(f"ADMS request refused: unknown device SN={sn or '(none)'!r} from {ip}")
+    return PlainTextResponse("Unknown device", status_code=403)
+
+
 @adms_router.get("/cdata")
 async def adms_cdata_get(request: Request):
+    if (refused := _refused(request)) is not None:
+        return refused
     sn = request.query_params.get("SN", "unknown")
     if request.query_params.get("options") == "all":
         # Device's first-ever registration call — it wants its push
@@ -62,6 +90,8 @@ async def adms_cdata_get(request: Request):
 
 @adms_router.post("/cdata")
 async def adms_cdata_post(request: Request):
+    if (refused := _refused(request)) is not None:
+        return refused
     sn = request.query_params.get("SN", "unknown")
     table = request.query_params.get("table", "")
     body = (await request.body()).decode(errors="replace")
@@ -98,10 +128,14 @@ async def adms_cdata_post(request: Request):
 
 @adms_router.get("/getrequest")
 async def adms_getrequest(request: Request):
+    if (refused := _refused(request)) is not None:
+        return refused
     # No pending commands to send down to the device.
     return _ok()
 
 
 @adms_router.post("/devicecmd")
 async def adms_devicecmd(request: Request):
+    if (refused := _refused(request)) is not None:
+        return refused
     return _ok()
