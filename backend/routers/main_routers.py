@@ -426,6 +426,7 @@ async def list_staff(
         """SELECT s.id, s.name, s.role, s.phone, s.join_date, s.base_salary, s.commission_pct,
                   NVL(s.salary_type,'commission') AS salary_type,
                   s.days_present, s.total_services, s.comm_earned, s.paid_salary, s.av_class, s.is_active,
+                  s.device_user_id,
                   NVL(SUM(CASE WHEN a.half_day=1 THEN 1 ELSE 0 END), 0) AS half_day_count,
                   NVL(SUM(CASE WHEN a.morning_duty=1 THEN 1 ELSE 0 END), 0) AS morning_duty_count,
                   NVL(SUM(CASE WHEN a.is_present=1 THEN 1 ELSE 0 END), 0) AS monthly_days_present,
@@ -450,7 +451,7 @@ async def list_staff(
            WHERE s.is_active=1
            GROUP BY s.id, s.name, s.role, s.phone, s.join_date, s.base_salary, s.commission_pct,
                     s.salary_type, s.days_present, s.total_services, s.comm_earned, s.paid_salary,
-                    s.av_class, s.is_active
+                    s.av_class, s.is_active, s.device_user_id
            ORDER BY s.name""",
         [month_start, month_end, month_start, month_end, month_start, month_end]
     )
@@ -470,11 +471,19 @@ async def create_staff(
 
     # Create user account for staff login if username+password provided
     if data.username and data.password:
-        await cursor.execute(
-            """INSERT INTO users (username, full_name, hashed_pw, role)
-               VALUES (:1,:2,:3,'staff') RETURNING id INTO :4""",
-            [data.username, data.name, hash_password(data.password), cursor.var(oracledb.NUMBER)]
-        )
+        await cursor.execute("SELECT COUNT(*) FROM users WHERE username=:1", [data.username])
+        if (await cursor.fetchone())[0]:
+            raise HTTPException(status_code=400, detail="This username is already taken")
+        try:
+            await cursor.execute(
+                """INSERT INTO users (username, full_name, hashed_pw, role)
+                   VALUES (:1,:2,:3,'staff') RETURNING id INTO :4""",
+                [data.username, data.name, hash_password(data.password), cursor.var(oracledb.NUMBER)]
+            )
+        except oracledb.IntegrityError:
+            # same username saved at the same moment by someone else
+            await db.rollback()
+            raise HTTPException(status_code=400, detail="This username is already taken")
         uid_val = cursor.bindvars[-1].getvalue()
         user_id = int(uid_val[0] if isinstance(uid_val, list) else uid_val)
 
@@ -526,101 +535,146 @@ async def check_duplicate_staff(
     return {"duplicate": False}
 
 
-@staff_router.get("/{staff_id}/month-detail")
-async def staff_month_detail(
-    staff_id: int,
-    month: Optional[str] = Query(None, description="YYYY-MM, defaults to current month"),
-    current_user: dict = Depends(require_admin),
-    db: oracledb.AsyncConnection = Depends(get_db),
-):
-    cursor = db.cursor()
-    from datetime import date as _date
+# ── Monthly salary: ONE formula ─────────────────────────────────────────
+# The staff card (month detail), the Salary table and Reports' Staff
+# Performance all use _month_salary(), so they always show the same numbers.
+# The rules are the ones the owner confirmed in the month detail: arrival /
+# departure times, Rs.20/50 late fines, half day, Rs.20/40 overtime, the first
+# 2 absent-day-equivalents free, 2 half days = 1 absent day, closed days cost
+# nothing, morning duty Rs.150, commission 2% / 3% from Rs.1,00,000 business,
+# none for fixed-salary staff.
+FREE_HOLIDAYS_PER_MONTH = 2
+
+
+# K2 (owner rule): a change of base salary or salary type applies from the
+# current month on; earlier months keep the values they had. The old values
+# are kept as rows in the existing system_config table (no new table or
+# column): key 'staff_pay_history:<staff id>', value a JSON list of
+# {"until": "YYYY-MM", "base_salary": n, "salary_type": "..."} - the values
+# that were in effect up to and including that month.
+PAY_HISTORY_KEY = "staff_pay_history:"
+
+
+async def _pay_histories(cursor, staff_id=None):
+    """{staff_id: [entries sorted by 'until']} from system_config."""
+    import json
+    if staff_id is None:
+        await cursor.execute(
+            "SELECT config_key, config_value FROM system_config WHERE config_key LIKE :1",
+            [PAY_HISTORY_KEY + "%"])
+    else:
+        await cursor.execute(
+            "SELECT config_key, config_value FROM system_config WHERE config_key = :1",
+            [f"{PAY_HISTORY_KEY}{staff_id}"])
+    out = {}
+    for key, val in await cursor.fetchall():
+        try:
+            sid = int(key[len(PAY_HISTORY_KEY):])
+            out[sid] = sorted(json.loads(val or "[]"), key=lambda e: e["until"])
+        except (ValueError, KeyError, TypeError):
+            logger.warning(f"Ignoring unreadable {key} in system_config")
+    return out
+
+
+def _pay_values_for_month(staff_info, history, month):
+    """staff_info with the base salary / type that applied in `month`."""
+    for e in history or []:
+        if month <= e["until"]:
+            return {**staff_info, "base_salary": e.get("base_salary") or 0,
+                    "salary_type": e.get("salary_type") or "commission"}
+    return staff_info
+
+
+def _month_bounds(month: Optional[str]):
     import calendar
     if not month:
         month = today_ist().strftime('%Y-%m')
-    yr, mo = int(month[:4]), int(month[5:7])
-    days_in_month = calendar.monthrange(yr, mo)[1]
-    month_start = f"{yr}-{mo:02d}-01"
-    month_end = f"{yr}-{mo:02d}-{days_in_month:02d}"
+    try:
+        yr, mo = int(month[:4]), int(month[5:7])
+        if month[4] != '-' or not 1 <= mo <= 12:
+            raise ValueError
+    except (ValueError, IndexError):
+        raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
+    dim = calendar.monthrange(yr, mo)[1]
+    return f"{yr}-{mo:02d}", yr, mo, dim, f"{yr}-{mo:02d}-01", f"{yr}-{mo:02d}-{dim:02d}"
 
-    # Staff base info
-    await cursor.execute(
-        "SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission') FROM staff WHERE id=:1",
-        [staff_id]
-    )
-    srow = await cursor.fetchone()
-    if not srow:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=404, detail="Staff not found")
-    staff_info = {"id": srow[0], "name": srow[1], "role": srow[2], "base_salary": srow[3] or 0,
-                  "device_user_id": srow[4], "salary_type": srow[5]}
 
-    # Day-by-day attendance for the month
+async def _load_month_data(cursor, month_start, month_end, staff_id=None):
+    """Attendance, services and closed days of a month, for one staff member
+    (staff_id) or everyone, in 3 queries. Returns
+    (attendance {staff_id: {date: row}}, services {staff_id: [rows]}, closed days)."""
+    where_staff = " AND staff_id=:3" if staff_id is not None else ""
+    params = [month_start, month_end] + ([staff_id] if staff_id is not None else [])
     try:
         await cursor.execute(
-            """SELECT TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
+            f"""SELECT staff_id, TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
                       hours_worked, NVL(half_day,0) as half_day, NVL(morning_duty,0) as morning_duty,
                       morning_in_time, morning_out_time, id
                FROM attendance
-               WHERE staff_id=:1 AND att_date>=TO_DATE(:2,'YYYY-MM-DD') AND att_date<=TO_DATE(:3,'YYYY-MM-DD')
-               ORDER BY att_date""",
-            [staff_id, month_start, month_end]
-        )
+               WHERE att_date>=TO_DATE(:1,'YYYY-MM-DD') AND att_date<=TO_DATE(:2,'YYYY-MM-DD'){where_staff}
+               ORDER BY att_date""", params)
     except Exception:
         # Fallback if morning_in_time/morning_out_time columns don't exist yet
         await cursor.execute(
-            """SELECT TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
+            f"""SELECT staff_id, TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
                       hours_worked, NVL(half_day,0) as half_day, NVL(morning_duty,0) as morning_duty,
                       id
                FROM attendance
-               WHERE staff_id=:1 AND att_date>=TO_DATE(:2,'YYYY-MM-DD') AND att_date<=TO_DATE(:3,'YYYY-MM-DD')
-               ORDER BY att_date""",
-            [staff_id, month_start, month_end]
-        )
-    att_rows = await cursor.fetchall()
-    att_cols = [d[0].lower() for d in cursor.description]
-    attendance_by_day = {r[0]: dict(zip(att_cols, r)) for r in att_rows}
+               WHERE att_date>=TO_DATE(:1,'YYYY-MM-DD') AND att_date<=TO_DATE(:2,'YYYY-MM-DD'){where_staff}
+               ORDER BY att_date""", params)
+    cols = [d[0].lower() for d in cursor.description]
+    att = {}
+    for r in await cursor.fetchall():
+        rec = dict(zip(cols, r))
+        sid = rec.pop('staff_id')
+        att.setdefault(sid, {})[rec['d']] = rec
 
-    # Global business-closure days this month (e.g. Diwali shutdown) — these
-    # are excluded from absence deduction for every staff member, same as
-    # this one, regardless of their individual attendance rows.
+    # Global business-closure days (e.g. Diwali shutdown): no deduction for anyone.
     await cursor.execute(
         """SELECT TO_CHAR(off_date,'YYYY-MM-DD') as d FROM day_off_dates
            WHERE off_date>=TO_DATE(:1,'YYYY-MM-DD') AND off_date<=TO_DATE(:2,'YYYY-MM-DD')""",
-        [month_start, month_end]
-    )
+        [month_start, month_end])
     day_off_set = {r[0] for r in await cursor.fetchall()}
 
-    # Services done each day this month by this staff
+    where_staff = " AND ei.staff_id=:3" if staff_id is not None else " AND ei.staff_id IS NOT NULL"
     await cursor.execute(
-        """SELECT TO_CHAR(de.entry_date,'YYYY-MM-DD') as d, de.client_name, ei.service_name,
+        f"""SELECT ei.staff_id, TO_CHAR(de.entry_date,'YYYY-MM-DD') as d, de.client_name, ei.service_name,
                   ei.price, ei.qty, ei.line_total, de.inv_no, de.id as entry_id
            FROM entry_items ei
            JOIN daily_entries de ON de.id=ei.entry_id
-           WHERE ei.staff_id=:1
-             AND de.entry_date>=TO_DATE(:2,'YYYY-MM-DD') AND de.entry_date<=TO_DATE(:3,'YYYY-MM-DD')
-           ORDER BY de.entry_date, de.id""",
-        [staff_id, month_start, month_end]
-    )
-    svc_rows = await cursor.fetchall()
-    svc_cols = [d[0].lower() for d in cursor.description]
+           WHERE de.entry_date>=TO_DATE(:1,'YYYY-MM-DD') AND de.entry_date<=TO_DATE(:2,'YYYY-MM-DD'){where_staff}
+           ORDER BY de.entry_date, de.id""", params)
+    cols = [d[0].lower() for d in cursor.description]
+    svcs = {}
+    for r in await cursor.fetchall():
+        rec = dict(zip(cols, r))
+        svcs.setdefault(rec.pop('staff_id'), []).append(rec)
+    return att, svcs, day_off_set
+
+
+def _month_salary(staff_info, yr, mo, days_in_month, attendance_by_day, svc_rows, day_off_set):
+    """The month detail's day list and salary summary (pure calculation).
+    Days not reached yet in the current month (India date) are not counted
+    as absent; past months are counted in full, as before."""
     services_by_day = {}
     monthly_revenue = 0.0
-    for r in svc_rows:
-        rec = dict(zip(svc_cols, r))
-        d = rec['d']
-        services_by_day.setdefault(d, []).append(rec)
+    for rec in svc_rows:
+        services_by_day.setdefault(rec['d'], []).append(rec)
         monthly_revenue += float(rec['line_total'] or 0)
 
-    # Build full day list
+    today = today_ist()
+    if (yr, mo) < (today.year, today.month):
+        counted_days = days_in_month
+    elif (yr, mo) == (today.year, today.month):
+        counted_days = today.day
+    else:
+        counted_days = 0
+
     days = []
-    present_count = 0
-    half_day_count = 0
-    morning_duty_count = 0
-    total_late_deduction = 0
-    total_overtime_addition = 0
-    late_days_count = 0
-    overtime_days_count = 0
+    present_count = half_day_count = morning_duty_count = 0
+    total_late_deduction = total_overtime_addition = 0
+    late_days_count = overtime_days_count = 0
+    full_absent_days = 0
     for day in range(1, days_in_month + 1):
         d_str = f"{yr}-{mo:02d}-{day:02d}"
         att = attendance_by_day.get(d_str)
@@ -634,7 +688,10 @@ async def staff_month_detail(
             half_day_count += 1
         if is_morning:
             morning_duty_count += 1
-        day_revenue = sum(float(s['line_total'] or 0) for s in svcs)
+        # Absent = a counted day she wasn't present that isn't a closed day.
+        if day <= counted_days and not is_present and d_str not in day_off_set:
+            full_absent_days += 1
+        day_revenue = sum(float(x['line_total'] or 0) for x in svcs)
 
         day_ded, day_add, day_forced = _compute_day_timing(
             att.get('in_time') if att else None, att.get('out_time') if att else None
@@ -661,30 +718,22 @@ async def staff_month_detail(
             "late_deduction": day_ded,
             "overtime_addition": day_add,
             "timing_status": day_forced,  # None / 'half_day' / 'absent'
+            # S12: punched in but no out time (warning only, pay unchanged)
+            "out_missing": bool(att and att.get('in_time') and not att.get('out_time')),
             "services": svcs,
             "day_revenue": day_revenue,
         })
 
-    # Salary calculation — SAME formula as frontend
-    # Policy: the first 2 absent-day-equivalents each month are paid
-    # holidays (no deduction). Two half-days combine into one full
-    # absent-day-equivalent (e.g. half + half = 1 day). Only the
-    # equivalent days beyond the free allowance are deducted, at the
-    # per-day rate.
-    FREE_HOLIDAYS_PER_MONTH = 2
     per_day = (staff_info['base_salary'] or 0) / days_in_month if days_in_month else 0
     dp = present_count
     if dp >= half_day_count:
         effective_days = dp - (half_day_count * 0.5)
     else:
         effective_days = dp + (half_day_count * 0.5)
-    # Day-off dates not already counted present are excluded from the
-    # absent count entirely — a business closure day costs nobody anything.
     day_off_count = sum(
         1 for d in day_off_set
         if not (attendance_by_day.get(d) or {}).get('is_present')
     )
-    full_absent_days = max(0, days_in_month - dp - day_off_count)
     absent_equivalent_days = full_absent_days + (half_day_count * 0.5)
     chargeable_absent_days = max(0, absent_equivalent_days - FREE_HOLIDAYS_PER_MONTH)
     absence_deduction = chargeable_absent_days * per_day
@@ -705,34 +754,95 @@ async def staff_month_detail(
         timing_parts.append(f"{overtime_days_count} overtime (+₹{total_overtime_addition})")
     timing_breakdown = " · ".join(timing_parts) if timing_parts else "No late arrivals or overtime this month"
 
+    summary = {
+        "present_days": present_count,
+        "half_day_count": half_day_count,
+        "morning_duty_count": morning_duty_count,
+        "effective_days": effective_days,
+        "per_day_salary": round(per_day),
+        "counted_days": counted_days,
+        "full_absent_days": full_absent_days,
+        "day_off_count": day_off_count,
+        "absent_equivalent_days": absent_equivalent_days,
+        "free_holidays": FREE_HOLIDAYS_PER_MONTH,
+        "chargeable_absent_days": chargeable_absent_days,
+        "absence_deduction": round(absence_deduction),
+        "base_earned": base_earned,
+        "services_count": len(svc_rows),
+        "monthly_revenue": monthly_revenue,
+        "commission_pct": comm_pct,
+        "commission_amt": commission,
+        "morning_duty_pay": morning_pay,
+        "late_deduction_total": total_late_deduction,
+        "overtime_addition_total": total_overtime_addition,
+        "timing_net": timing_net,
+        "timing_breakdown": timing_breakdown,
+        "total_salary": total_salary,
+    }
+    return days, summary
+
+
+@staff_router.get("/salary-month")
+async def staff_salary_month(
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to current month"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """The Salary table in ONE request: every active staff member's month
+    summary (same numbers as her staff card) plus what was paid for that
+    month only."""
+    cursor = db.cursor()
+    month, yr, mo, dim, m_start, m_end = _month_bounds(month)
+    await cursor.execute(
+        """SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission')
+           FROM staff WHERE is_active=1 ORDER BY name""")
+    staff_rows = await cursor.fetchall()
+    att, svcs, day_off_set = await _load_month_data(cursor, m_start, m_end)
+    await cursor.execute(
+        """SELECT staff_id, NVL(SUM(total_paid),0), COUNT(*) FROM salary_payments
+           WHERE pay_month=:1 GROUP BY staff_id""", [month])
+    paid = {r[0]: (float(r[1] or 0), int(r[2])) for r in await cursor.fetchall()}
+    hist = await _pay_histories(cursor)
+    out = []
+    for sid, name, role, base, dev, stype in staff_rows:
+        info = _pay_values_for_month({"id": sid, "name": name, "role": role, "base_salary": base or 0,
+                                      "device_user_id": dev, "salary_type": stype}, hist.get(sid), month)
+        _days, summary = _month_salary(info, yr, mo, dim, att.get(sid, {}), svcs.get(sid, []), day_off_set)
+        p_amt, p_n = paid.get(sid, (0.0, 0))
+        out.append({"staff": info, "month": month, "days_in_month": dim, "summary": summary,
+                    "paid_this_month": p_amt, "payments_this_month": p_n,
+                    "balance": max(0, summary["total_salary"] - p_amt)})
+    return out
+
+
+@staff_router.get("/{staff_id}/month-detail")
+async def staff_month_detail(
+    staff_id: int,
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to current month"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    cursor = db.cursor()
+    month, yr, mo, days_in_month, month_start, month_end = _month_bounds(month)
+    await cursor.execute(
+        "SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission') FROM staff WHERE id=:1",
+        [staff_id]
+    )
+    srow = await cursor.fetchone()
+    if not srow:
+        raise HTTPException(status_code=404, detail="Staff not found")
+    staff_info = {"id": srow[0], "name": srow[1], "role": srow[2], "base_salary": srow[3] or 0,
+                  "device_user_id": srow[4], "salary_type": srow[5]}
+    staff_info = _pay_values_for_month(staff_info, (await _pay_histories(cursor, staff_id)).get(staff_id), month)
+    att, svcs, day_off_set = await _load_month_data(cursor, month_start, month_end, staff_id)
+    days, summary = _month_salary(staff_info, yr, mo, days_in_month,
+                                  att.get(staff_id, {}), svcs.get(staff_id, []), day_off_set)
     return {
         "staff": staff_info,
         "month": month,
         "days_in_month": days_in_month,
         "days": days,
-        "summary": {
-            "present_days": present_count,
-            "half_day_count": half_day_count,
-            "morning_duty_count": morning_duty_count,
-            "effective_days": effective_days,
-            "per_day_salary": round(per_day),
-            "full_absent_days": full_absent_days,
-            "day_off_count": day_off_count,
-            "absent_equivalent_days": absent_equivalent_days,
-            "free_holidays": FREE_HOLIDAYS_PER_MONTH,
-            "chargeable_absent_days": chargeable_absent_days,
-            "absence_deduction": round(absence_deduction),
-            "base_earned": base_earned,
-            "monthly_revenue": monthly_revenue,
-            "commission_pct": comm_pct,
-            "commission_amt": commission,
-            "morning_duty_pay": morning_pay,
-            "late_deduction_total": total_late_deduction,
-            "overtime_addition_total": total_overtime_addition,
-            "timing_net": timing_net,
-            "timing_breakdown": timing_breakdown,
-            "total_salary": total_salary,
-        }
+        "summary": summary,
     }
 
 
@@ -780,11 +890,44 @@ async def update_staff_by_id(
     if not fields:
         return {"error": "No valid fields"}
     values.append(staff_id)
-    await cursor.execute(
-        f"UPDATE staff SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
-        values
-    )
-    await db.commit()
+    import json
+    try:
+        await cursor.execute(
+            "SELECT NVL(base_salary,0), NVL(salary_type,'commission') FROM staff WHERE id=:1 FOR UPDATE", [staff_id])
+        prev = await cursor.fetchone()
+        if not prev:
+            raise HTTPException(status_code=404, detail="Staff not found")
+        new_base = float(data['base_salary'] or 0) if 'base_salary' in data else float(prev[0])
+        new_type = (data.get('salary_type') or 'commission') if 'salary_type' in data else prev[1]
+        if prev and (new_base != float(prev[0]) or new_type != prev[1]):
+            # K2: months before this one keep the old values.
+            t = today_ist()
+            until = f"{t.year - 1}-12" if t.month == 1 else f"{t.year}-{t.month - 1:02d}"
+            hist = (await _pay_histories(cursor, staff_id)).get(staff_id, [])
+            # A 2nd change in the same month doesn't touch earlier months.
+            if not any(e["until"] >= until for e in hist):
+                hist.append({"until": until, "base_salary": float(prev[0]), "salary_type": prev[1]})
+                while len(json.dumps(hist)) > 1900:   # config_value is 2000 characters
+                    hist.pop(0)
+                await cursor.execute(
+                    """MERGE /*+ DISABLE_PARALLEL_DML */ INTO system_config t
+                       USING (SELECT :k AS config_key FROM dual) s
+                       ON (t.config_key = s.config_key)
+                       WHEN MATCHED THEN UPDATE SET config_value = :v, updated_by = :u, updated_at = SYSTIMESTAMP
+                       WHEN NOT MATCHED THEN INSERT (config_key, config_value, updated_by, updated_at)
+                                             VALUES (:k, :v, :u, SYSTIMESTAMP)""",
+                    {"k": f"{PAY_HISTORY_KEY}{staff_id}", "v": json.dumps(hist), "u": int(current_user["id"])})
+        await cursor.execute(
+            f"UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
+            values
+        )
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Staff {staff_id} update failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the staff details. Nothing was changed. Please try again.")
     return {"updated": staff_id}
 
 @staff_router.delete("/{staff_id}")
@@ -793,16 +936,15 @@ async def delete_staff_by_id(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Owner rule: deleting a staff member only hides her (is_active=0) and
+    stops her login. Her attendance, salary payments, past bills and
+    appointments stay exactly as they are."""
     cursor = db.cursor()
-    await cursor.execute("UPDATE appointments SET staff_id=NULL WHERE staff_id=:1", [staff_id])
-    await cursor.execute("UPDATE entry_items SET staff_id=NULL WHERE staff_id=:1", [staff_id])
-    await cursor.execute("DELETE FROM attendance WHERE staff_id=:1", [staff_id])
-    await cursor.execute("DELETE FROM salary_payments WHERE staff_id=:1", [staff_id])
     await cursor.execute("SELECT user_id FROM staff WHERE id=:1", [staff_id])
     row = await cursor.fetchone()
-    await cursor.execute("UPDATE staff SET is_active=0 WHERE id=:1", [staff_id])
+    await cursor.execute("UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET is_active=0, updated_at=SYSTIMESTAMP WHERE id=:1", [staff_id])
     if row and row[0]:
-        await cursor.execute("UPDATE users SET is_active=0 WHERE id=:1", [row[0]])
+        await cursor.execute("UPDATE /*+ DISABLE_PARALLEL_DML */ users SET is_active=0 WHERE id=:1", [row[0]])
     await db.commit()
     return {"deleted": staff_id}
 
@@ -854,13 +996,22 @@ async def upsert_attendance(
 
     # Check existing
     await cursor.execute(
-        "SELECT id, is_present FROM attendance WHERE staff_id=:1 AND att_date=TO_DATE(:2,'YYYY-MM-DD')",
+        """SELECT id, is_present, NVL(half_day,0), NVL(morning_duty,0) FROM attendance
+           WHERE staff_id=:1 AND att_date=TO_DATE(:2,'YYYY-MM-DD')""",
         [data.staff_id, ad]
     )
     existing = await cursor.fetchone()
     is_present = 1 if data.is_present else 0
-    morning = 1 if getattr(data, 'morning_duty', False) else 0
-    half = 1 if getattr(data, 'half_day', False) else 0
+    # Not sent (a time-only save) = keep what the day already has, so a time
+    # correction no longer drops the morning-duty mark (Rs.150) or Half Day.
+    if data.morning_duty is None:
+        morning = 1 if (existing and existing[3]) else 0
+    else:
+        morning = 1 if data.morning_duty else 0
+    if data.half_day is None:
+        half = 1 if (existing and existing[2]) else 0
+    else:
+        half = 1 if data.half_day else 0
 
     # Auto late-arrival/overtime schedule — whenever punch times are present,
     # they decide Half Day / Absent for the day (overriding whatever was
@@ -2722,61 +2873,31 @@ async def staff_performance(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Same numbers as each staff card's month detail (_month_salary)."""
     cursor = db.cursor()
-    from datetime import date as _date
-    if month:
-        yr, mo = month.split('-')
-        month_start = f"{yr}-{mo}-01"
-    else:
-        today = today_ist()
-        month_start = today.strftime('%Y-%m-01')
-        month = today.strftime('%Y-%m')
-    yr_i, mo_i = int(month_start[:4]), int(month_start[5:7])
-    import calendar
-    days_in_month = calendar.monthrange(yr_i, mo_i)[1]
-    month_end = f"{yr_i}-{mo_i:02d}-{days_in_month:02d}"
-
+    month, yr, mo, dim, m_start, m_end = _month_bounds(month)
     await cursor.execute(
-        """SELECT s.id, s.name, s.role, s.base_salary, NVL(s.salary_type,'commission') AS salary_type,
-                  COUNT(DISTINCT CASE WHEN a.is_present=1 THEN a.att_date END) as present_days,
-                  NVL(SUM(CASE WHEN a.half_day=1 THEN 1 ELSE 0 END), 0) as half_day_count,
-                  NVL(SUM(CASE WHEN a.morning_duty=1 THEN 1 ELSE 0 END), 0) as morning_duty_count,
-                  NVL((SELECT COUNT(*) FROM entry_items ei
-                       JOIN daily_entries de ON de.id=ei.entry_id
-                       WHERE ei.staff_id=s.id
-                         AND de.entry_date >= TO_DATE(:1,'YYYY-MM-DD')
-                         AND de.entry_date <= TO_DATE(:2,'YYYY-MM-DD')
-                  ), 0) AS services_count,
-                  NVL((SELECT SUM(ei.line_total) FROM entry_items ei
-                       JOIN daily_entries de ON de.id=ei.entry_id
-                       WHERE ei.staff_id=s.id
-                         AND de.entry_date >= TO_DATE(:3,'YYYY-MM-DD')
-                         AND de.entry_date <= TO_DATE(:4,'YYYY-MM-DD')
-                  ), 0) AS monthly_revenue
-           FROM staff s
-           LEFT JOIN attendance a ON a.staff_id=s.id
-             AND a.att_date >= TO_DATE(:5,'YYYY-MM-DD')
-             AND a.att_date <= TO_DATE(:6,'YYYY-MM-DD')
-           WHERE s.is_active=1
-           GROUP BY s.id, s.name, s.role, s.base_salary, s.salary_type
-           ORDER BY monthly_revenue DESC""",
-        [month_start, month_end, month_start, month_end, month_start, month_end]
-    )
-    rows = await cursor.fetchall()
-    cols = [d[0].lower() for d in cursor.description]
-    result = [dict(zip(cols, r)) for r in rows]
-
-    await cursor.execute(
-        """SELECT COUNT(*) FROM day_off_dates
-           WHERE off_date>=TO_DATE(:1,'YYYY-MM-DD') AND off_date<=TO_DATE(:2,'YYYY-MM-DD')""",
-        [month_start, month_end]
-    )
-    day_off_count = (await cursor.fetchone())[0]
-
-    for r in result:
-        r['month'] = month
-        r['days_in_month'] = days_in_month
-        r['day_off_count'] = day_off_count
+        """SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission')
+           FROM staff WHERE is_active=1""")
+    staff_rows = await cursor.fetchall()
+    att, svcs, day_off_set = await _load_month_data(cursor, m_start, m_end)
+    hist = await _pay_histories(cursor)
+    result = []
+    for sid, name, role, base, dev, stype in staff_rows:
+        info = _pay_values_for_month({"id": sid, "name": name, "role": role, "base_salary": base or 0,
+                                      "device_user_id": dev, "salary_type": stype}, hist.get(sid), month)
+        _d, sm = _month_salary(info, yr, mo, dim, att.get(sid, {}), svcs.get(sid, []), day_off_set)
+        result.append({
+            "id": sid, "name": name, "role": role, "base_salary": info["base_salary"], "salary_type": info["salary_type"],
+            "present_days": sm["present_days"], "half_day_count": sm["half_day_count"],
+            "morning_duty_count": sm["morning_duty_count"], "services_count": sm["services_count"],
+            "monthly_revenue": sm["monthly_revenue"], "commission_pct": sm["commission_pct"],
+            "commission_amt": sm["commission_amt"], "base_earned": sm["base_earned"],
+            "morning_duty_pay": sm["morning_duty_pay"], "timing_net": sm["timing_net"],
+            "total_salary": sm["total_salary"],
+            "month": month, "days_in_month": dim, "day_off_count": sm["day_off_count"],
+        })
+    result.sort(key=lambda r: r["monthly_revenue"], reverse=True)
     return result
 
 
@@ -2792,19 +2913,81 @@ async def record_salary_payment(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Owner rule: one salary payment per staff member and month. The staff
+    row is locked first, so two clicks at the same moment can't both pass."""
+    import calendar
+    if not data.total_paid or data.total_paid <= 0:
+        raise HTTPException(status_code=400, detail="Enter the amount paid")
     cursor = db.cursor()
-    await cursor.execute(
-        """INSERT INTO salary_payments (staff_id, pay_month, base_amount, commission, total_paid, notes, created_by)
-           VALUES (:1,:2,:3,:4,:5,:6,:7)""",
-        [data.staff_id, data.pay_month, data.base_amount, data.commission,
-         data.total_paid, data.notes, int(current_user["id"])]
-    )
-    await cursor.execute(
-        "UPDATE staff SET paid_salary=paid_salary+:1 WHERE id=:2",
-        [data.total_paid, data.staff_id]
-    )
-    await db.commit()
+    try:
+        await cursor.execute("SELECT id FROM staff WHERE id=:1 FOR UPDATE", [data.staff_id])
+        if not await cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Staff not found")
+        await cursor.execute(
+            "SELECT COUNT(*) FROM salary_payments WHERE staff_id=:1 AND pay_month=:2",
+            [data.staff_id, data.pay_month])
+        if (await cursor.fetchone())[0]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Salary for {calendar.month_name[int(data.pay_month[5:7])]} is already paid")
+        await cursor.execute(
+            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO salary_payments
+                   (staff_id, pay_month, base_amount, commission, total_paid, notes, created_by)
+               VALUES (:1,:2,:3,:4,:5,:6,:7)""",
+            [data.staff_id, data.pay_month, data.base_amount, data.commission,
+             data.total_paid, data.notes, int(current_user["id"])]
+        )
+        await cursor.execute(
+            "UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET paid_salary=paid_salary+:1 WHERE id=:2",
+            [data.total_paid, data.staff_id]
+        )
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Salary payment for staff {data.staff_id} failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the salary payment. Nothing was saved. Please try again.")
     return {"message": "Salary recorded", "staff_id": data.staff_id, "amount": data.total_paid}
+
+
+@salary_router.delete("/pay")
+async def undo_salary_payment(
+    staff_id: int = Query(...),
+    pay_month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Owner only: remove a month's salary payment that was a mistake, so it
+    can be paid again. One transaction."""
+    import calendar
+    cursor = db.cursor()
+    try:
+        await cursor.execute("SELECT id FROM staff WHERE id=:1 FOR UPDATE", [staff_id])
+        if not await cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Staff not found")
+        await cursor.execute(
+            "SELECT NVL(SUM(total_paid),0), COUNT(*) FROM salary_payments WHERE staff_id=:1 AND pay_month=:2",
+            [staff_id, pay_month])
+        amt, n = await cursor.fetchone()
+        if not n:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No salary payment for {calendar.month_name[int(pay_month[5:7])]} to remove")
+        await cursor.execute(
+            "DELETE /*+ DISABLE_PARALLEL_DML */ FROM salary_payments WHERE staff_id=:1 AND pay_month=:2",
+            [staff_id, pay_month])
+        await cursor.execute(
+            "UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET paid_salary=GREATEST(0, NVL(paid_salary,0)-:1) WHERE id=:2",
+            [float(amt or 0), staff_id])
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Undo salary payment for staff {staff_id} {pay_month} failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not remove the payment. Nothing was changed. Please try again.")
+    return {"removed": float(amt or 0), "staff_id": staff_id, "pay_month": pay_month}
 
 
 # ════════════════════════════════

@@ -1764,8 +1764,8 @@ table tbody tr:hover td{background:var(--bg2)}
       <div class="card"><div class="card-hd gold"><div class="card-hd-t"><i class="fas fa-chart-bar"></i>Revenue by Service</div></div>
         <div class="card-body"><div style="position:relative;height:200px"><canvas id="svcChart"></canvas></div></div></div>
       <div class="card"><div class="card-hd emerald"><div class="card-hd-t"><i class="fas fa-star"></i>Staff Performance</div></div>
-        <div class="card-body"><div class="ow"><table style="font-size:11px"><thead><tr><th>Staff</th><th>Services</th><th>Revenue</th><th>Commission</th></tr></thead>
-          <tbody id="perf-tb"><tr><td colspan="4" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody>
+        <div class="card-body"><div class="ow"><table style="font-size:11px"><thead><tr><th>Staff</th><th>Services</th><th>Business done</th><th>Commission</th><th>Salary</th></tr></thead>
+          <tbody id="perf-tb"><tr><td colspan="5" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody>
         </table></div></div></div>
     </div>
   </div>
@@ -5188,7 +5188,7 @@ async function renderBridalList(search, typeF){
               <button onclick="showBridalDetail(${b._parentId})" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="View Parent Booking"><i class="fas fa-eye"></i></button>
               <button onclick="apiDownload('/bridal/${b._parentId}/functions/${b._fnId}/pdf','Sider_${b.client_name.replace(/\s/g,'_')}_${b.job_no}.pdf')" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="Download this sider's invoice"><i class="fas fa-download"></i></button>
               <button onclick="editSiderAddon(${b._parentId},${b._fnId})" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:var(--teal)" title="Edit this sider"><i class="fas fa-edit"></i></button>
-              <button onclick="deleteSiderAddon(${b._parentId},${b._fnId},'${b.client_name.replace(/'/g,'')}')" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:var(--rose)" title="Remove this sider"><i class="fas fa-trash"></i></button>
+              <button onclick="deleteSiderAddon(${b._parentId},${b._fnId},${jsq(b.client_name)})" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:var(--rose)" title="Remove this sider"><i class="fas fa-trash"></i></button>
             </div>
           </td>
         </tr>`;
@@ -5211,7 +5211,7 @@ async function renderBridalList(search, typeF){
               <button onclick="showBridalDetail(${b.id})" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="View Details"><i class="fas fa-eye"></i></button>
               <button onclick="apiDownload('/bridal/${b.id}/pdf','${b.job_no}.pdf')" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="PDF"><i class="fas fa-download"></i></button>
               ${b.phone?`<button onclick="sendBridalWa(${b.id})" style="background:none;border:none;cursor:pointer;font-size:15px" title="WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
-              ${b.balance_due>0?`<button onclick="recordPayment(${b.id},'${b.client_name}',${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px" title="Pay"><i class="fas fa-rupee-sign"></i></button>`:''}
+              ${b.balance_due>0?`<button onclick="recordPayment(${b.id},${jsq(b.client_name)},${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px" title="Pay"><i class="fas fa-rupee-sign"></i></button>`:''}
               <div style="position:relative;display:inline-block">
                 <button onclick="toggleRowMenu('br-menu-${b.id}')" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;font-weight:700;color:var(--ink3)">⋮</button>
                 <div id="br-menu-${b.id}" class="row-dropdown-menu" style="display:none;position:absolute;right:0;top:110%;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:99;min-width:130px;overflow:hidden">
@@ -5490,7 +5490,7 @@ async function showBridalDetail(id){
       </div>
       ${b.balance_due>0?`
       <div style="margin-top:12px;text-align:center">
-        <button onclick="closeInvModal();recordPayment(${b.id},'${b.client_name}',${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:var(--r8);padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-rupee-sign"></i> Record Payment</button>
+        <button onclick="closeInvModal();recordPayment(${b.id},${jsq(b.client_name)},${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:var(--r8);padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-rupee-sign"></i> Record Payment</button>
       </div>`:'<div style="margin-top:8px;text-align:center;font-size:12px;color:#4CAF50"><i class="fas fa-check-circle"></i> Fully Paid</div>'}
     </div>
     <!-- Payment History -->
@@ -5825,13 +5825,16 @@ async function renderStaffGrid(){
       <div onclick="showStaffDetail(${s.id})" style="cursor:pointer">
         <div style="width:52px;height:52px;border-radius:50%;background:${c};display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#fff;margin:0 auto 10px">${ini}</div>
         <div style="font-size:13px;font-weight:600;color:var(--teal);text-decoration:underline dotted">${s.name}</div>
-        <div style="font-size:11px;color:var(--ink3);margin-bottom:10px">${s.role||'Staff'}</div>
+        <div style="font-size:11px;color:var(--ink3);margin-bottom:${isOwner?10:4}px">${s.role||'Staff'}</div>
+        ${isOwner?'':(s.device_user_id!=null
+          ?`<div style="font-size:10px;color:var(--ink3);margin-bottom:8px">Device ID: #${s.device_user_id}</div>`
+          :'<div style="font-size:10px;font-weight:600;color:var(--amber);margin-bottom:8px">⚠ Device ID: not linked</div>')}
         ${statsBlock}
       </div>
       <div style="display:flex;gap:6px;justify-content:center">
         <button onclick="showStaffDetail(${s.id})" style="background:var(--violet);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px"><i class="fas fa-chart-bar"></i></button>
         <button onclick="editStaff(${s.id})" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:5px 12px;cursor:pointer;font-size:11px;font-weight:600"><i class="fas fa-edit"></i> Edit</button>
-        <button onclick="deleteStaff(${s.id},'${s.name}')" style="background:var(--rose);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px"><i class="fas fa-trash"></i></button>
+        <button onclick="deleteStaff(${s.id},${jsq(s.name)})" style="background:var(--rose);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px"><i class="fas fa-trash"></i></button>
       </div>
     </div>`;
   }).join('');
@@ -5924,7 +5927,7 @@ async function loadStaffDetail(staffId){
     <span style="background:#e8f5ee;color:var(--emerald);border-radius:20px;padding:3px 10px;font-weight:600">✓ ${sum.present_days} Present</span>
     <span style="background:#fff8e7;color:var(--amber);border-radius:20px;padding:3px 10px;font-weight:600">½ ${sum.half_day_count} Half Day</span>
     <span style="background:#e8f4ff;color:var(--teal);border-radius:20px;padding:3px 10px;font-weight:600">🌅 ${sum.morning_duty_count} Morning Duty</span>
-    <span style="background:#fff0f0;color:var(--rose);border-radius:20px;padding:3px 10px;font-weight:600">✗ ${Math.max(0,data.days_in_month-sum.present_days-(sum.day_off_count||0))} Absent</span>
+    <span style="background:#fff0f0;color:var(--rose);border-radius:20px;padding:3px 10px;font-weight:600">✗ ${sum.full_absent_days} Absent</span>
   </div>
   <!-- Calendar -->
   <div style="font-size:12px;font-weight:700;margin-bottom:8px;color:var(--ink)"><i class="fas fa-calendar" style="margin-right:6px;color:var(--teal)"></i>Day-wise Attendance & Services (click any day to edit)</div>
@@ -5958,6 +5961,7 @@ async function loadStaffDetail(staffId){
           <div style="font-weight:${isToday?'700':'600'};color:${isToday?'var(--teal)':'var(--ink)'}">${dayNum}</div>
           ${d.day_off?'<div style="color:var(--ink3);font-size:8px">Day Off</div>':d.is_present?`<div style="color:var(--emerald);font-size:8px">${d.half_day?'½ day':'✓'}</div>`:(d.date<=td()?'<div style="color:var(--rose);font-size:8px">✗</div>':'')}
           ${mainTimeTxt?`<div style="color:${timeColor};font-size:7px;font-weight:600">${mainTimeTxt}</div>`:''}
+          ${attOutMissing(d.date,d.in_time,d.out_time)?'<div title="In time saved but no out time — please fix" style="color:var(--amber);font-size:7px;font-weight:700">⚠ no out</div>':''}
           ${morningTimeTxt?`<div style="color:var(--teal);font-size:7px;font-weight:600">${morningTimeTxt}</div>`:''}
           ${d.day_revenue>0?`<div style="color:var(--teal);font-weight:600;font-size:8px">${fmt(d.day_revenue)}</div>`:''}
         </div>`;
@@ -6109,73 +6113,48 @@ async function deleteStaff(id,name){
 // SALARY CALCULATOR — Shows what owner needs to pay, NOT a payment button
 async function renderSalary(){
   const tb=v('sal-tbody');if(!tb)return;
-  tb.innerHTML='<tr><td colspan="11" style="text-align:center;padding:16px"><i class="fas fa-spinner fa-spin"></i></td></tr>';
-  const rowsRaw=await apiCall('GET','/staff');
-  const rows=rowsRaw?rowsRaw.filter(s=>s.role!=='Owner'):rowsRaw;
-  if(!rows){tb.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
-  if(!rows.length){tb.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--ink4);padding:16px">No staff registered</td></tr>';return;}
+  tb.innerHTML='<tr><td colspan="12" style="text-align:center;padding:16px"><i class="fas fa-spinner fa-spin"></i></td></tr>';
   const month=v('sal-month')?.value||tM();
-  const [yr,mo]=month.split('-').map(Number);
-  const daysInMonth=new Date(yr,mo,0).getDate();
-  tb.innerHTML=rows.map(s=>{
-    const baseSalary=s.base_salary||0;
-    const perDay=daysInMonth>0?baseSalary/daysInMonth:0;
-    // Half day deduction
-    const halfDayCount=s.half_day_count||0;
-    const dp=s.monthly_days_present||s.days_present||0;
-    const effectiveDays = dp >= halfDayCount
-      ? dp - (halfDayCount * 0.5)
-      : dp + (halfDayCount * 0.5);
-    // First 2 absent-day-equivalents/month are free (paid holiday); two
-    // half-days combine into one full-day-equivalent. Only equivalent
-    // days beyond the free allowance are deducted, at the per-day rate.
-    const fullAbsentDays=Math.max(0,daysInMonth-dp);
-    const absentEquivDays=fullAbsentDays+(halfDayCount*0.5);
-    const chargeableAbsentDays=Math.max(0,absentEquivDays-2);
-    const baseEarned=Math.round(baseSalary-(chargeableAbsentDays*perDay));
-    // Morning duty: ₹150 per morning duty day
-    const morningDutyPay=(s.morning_duty_count||0)*150;
-    // Commission based on MONTHLY revenue (not all-time)
-    const workDone=s.monthly_revenue!=null?s.monthly_revenue:(s.comm_earned||0);
-    // Commission tiers based on monthly revenue:
-    // Under ₹1L  → 2%
-    // ₹1L+       → 3%
-    let commissionAmt=0;
-    let tierLabel='';
-    if(workDone>=100000){
-      commissionAmt=Math.round(workDone*0.03);
-      tierLabel='3% (above ₹1L)';
-    } else {
-      commissionAmt=Math.round(workDone*0.02);
-      tierLabel='2% (under ₹1L)';
-    }
-    const totalPayable=baseEarned+commissionAmt+morningDutyPay;
-    const paidSoFar=s.paid_salary||0;
-    const balance=Math.max(0,totalPayable-paidSoFar);
-    const tierBadge=`<br><small style="color:var(--ink3)">${tierLabel}</small>`;
+  // Same numbers as each staff card's month detail, for the chosen month,
+  // in one request (the server's formula; the page no longer has its own).
+  const rowsRaw=await apiCall('GET',`/staff/salary-month?month=${encodeURIComponent(month)}`);
+  if((v('sal-month')?.value||tM())!==month)return;   // month changed meanwhile
+  const rows=rowsRaw?rowsRaw.filter(r=>r.staff.role!=='Owner'):rowsRaw;
+  if(!rows){tb.innerHTML='<tr><td colspan="12" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
+  if(!rows.length){tb.innerHTML='<tr><td colspan="12" style="text-align:center;color:var(--ink4);padding:16px">No staff registered</td></tr>';return;}
+  _salRows={};rows.forEach(r=>_salRows[r.staff.id]=r);
+  tb.innerHTML=rows.map(r=>{
+    const s=r.staff,sum=r.summary,daysInMonth=r.days_in_month;
+    const halfDayCount=sum.half_day_count||0;
+    const chargeable=sum.chargeable_absent_days||0;
+    const isFixed=s.salary_type==='fixed';
+    const tierLabel=isFixed?'Fixed salary — no commission':(sum.monthly_revenue>=100000?'3% (above ₹1L)':'2% (under ₹1L)');
+    const timing=sum.timing_net||0;
+    const paid=r.paid_this_month||0,balance=r.balance||0;
     return `<tr>
       <td><b>${s.name}</b><br><small style="color:var(--ink3)">${s.role||''}</small></td>
       <td>${s.role||'—'}</td>
       <td>
-        ${s.days_present||0} / ${daysInMonth}
+        ${sum.present_days||0} / ${daysInMonth}
         ${halfDayCount>0?`<br><small style="color:var(--gold)">½ day × ${halfDayCount}</small>`:''}
       </td>
-      <td>${fmt(perDay)}</td>
+      <td>${fmt(sum.per_day_salary||0)}</td>
       <td>
-        ${fmt(baseEarned)}
-        ${chargeableAbsentDays>0?`<br><small style="color:var(--rose)">−${fmt(Math.round(perDay*chargeableAbsentDays))} (${chargeableAbsentDays} day${chargeableAbsentDays>1?'s':''} beyond 2 free)</small>`:''}
+        ${fmt(sum.base_earned)}
+        ${chargeable>0?`<br><small style="color:var(--rose)">−${fmt(sum.absence_deduction)} (${chargeable} day${chargeable>1?'s':''} beyond ${sum.free_holidays} free)</small>`:''}
       </td>
-      <td>${s.total_services||0}<br><small style="color:var(--ink3)">${fmt(workDone)}</small></td>
+      <td>${sum.services_count||0}<br><small style="color:var(--ink3)">${fmt(sum.monthly_revenue||0)}</small></td>
       <td>
-        <b style="color:var(--emerald)">${fmt(commissionAmt)}</b>
+        <b style="color:var(--emerald)">${fmt(sum.commission_amt||0)}</b>
         <br><small style="color:var(--ink3)">${tierLabel}</small>
       </td>
       <td>
-        ${morningDutyPay>0
-          ?`<b style="color:var(--teal)">+${fmt(morningDutyPay)}</b><br><small style="color:var(--ink3)">${s.morning_duty_count||0} day${(s.morning_duty_count||0)>1?'s':''} × ₹150</small>`
+        ${sum.morning_duty_pay>0
+          ?`<b style="color:var(--teal)">+${fmt(sum.morning_duty_pay)}</b><br><small style="color:var(--ink3)">${sum.morning_duty_count} day${sum.morning_duty_count>1?'s':''} × ₹150</small>`
           :'<span style="color:var(--ink4)">—</span>'}
       </td>
-      <td><b>${fmt(totalPayable)}</b></td>
+      <td><b>${fmt(sum.total_salary)}</b>${timing?`<br><small style="color:${timing<0?'var(--rose)':'var(--emerald)'}">${timing>0?'+':'−'}${fmt(Math.abs(timing))} timing</small>`:''}</td>
+      <td>${paid?fmt(paid):'<span style="color:var(--ink4)">—</span>'}</td>
       <td style="color:${balance>0?'var(--rose)':'var(--emerald)'}"><b>${fmt(balance)}</b></td>
       <td>
         <div style="display:flex;align-items:center;gap:4px">
@@ -6355,6 +6334,7 @@ async function _renderAttList(container, showTimeInputs){
               onchange="saveAttTime(${s.id})">
           </div>
           <div id="att-hrs-${s.id}" style="font-size:11px;font-weight:600;color:var(--teal);min-width:35px">${att.hours?att.hours+'h':''}</div>
+          ${attOutMissing(t,att.in_time,att.out_time)?OUT_MISSING_HTML:''}
           <div style="flex:1"></div>
           <!-- Morning duty toggle -->
           <div style="display:flex;align-items:center;gap:6px;background:${att.morning_duty?'#e8f5ff':'var(--surface)'};border:1px solid ${att.morning_duty?'var(--teal)':'var(--border)'};border-radius:8px;padding:5px 10px;cursor:pointer" onclick="togMorningDuty(${s.id},${att.morning_duty?0:1})" title="Morning duty +₹150 for today">
@@ -6392,6 +6372,7 @@ async function _renderAttList(container, showTimeInputs){
           <div style="font-size:12px;font-weight:600;color:var(--ink)">${s.name}${att.morning_duty?' 🌅':''}</div>
           <div style="font-size:10px;color:var(--ink3)">${s.role||'Staff'}</div>
           ${(att.in_time||att.out_time)?`<div style="font-size:10px;color:var(--ink3)">In: ${att.in_time||'--:--'} · Out: ${att.out_time||'--:--'}</div>`:''}
+          ${attOutMissing(t,att.in_time,att.out_time)?`<div style="margin-top:2px">${OUT_MISSING_HTML}</div>`:''}
         </div>
         <!-- Status pill -->
         <span style="font-size:10px;font-weight:700;padding:3px 8px;border-radius:20px;${att.present?(att.half_day?'background:var(--gold);color:#fff':'background:var(--emerald);color:#fff'):'background:var(--rose);color:#fff'}">
@@ -6453,10 +6434,21 @@ async function togMorningDuty(staffId, isMorning){
 
 async function saveAttTime(staffId){
   const inTime=v(`att-in-${staffId}`)?.value||null;const outTime=v(`att-out-${staffId}`)?.value||null;
-  const btn=v(`att-tog-${staffId}`);const isP=btn?.textContent?.includes('Present');
   if(inTime&&outTime){const[ih,im]=inTime.split(':').map(Number);const[oh,om]=outTime.split(':').map(Number);const m=(oh*60+om)-(ih*60+im);if(m>0){const el=v(`att-hrs-${staffId}`);if(el)el.textContent=(m/60).toFixed(1)+'h';}}
-  await apiCall('POST','/attendance/upsert',{staff_id:staffId,att_date:td(),is_present:!!isP,in_time:inTime,out_time:outTime});
+  // Only the times change: Present comes from the day as saved, and Half Day
+  // / Morning Duty are not sent, so the server keeps them (₹150 stays).
+  const attRows=await apiCall('GET',`/attendance?att_date=${td()}`)||[];
+  const cur=attRows.find(a=>a.staff_id===staffId);
+  await apiCall('POST','/attendance/upsert',{staff_id:staffId,att_date:td(),
+    is_present:cur?!!cur.is_present:!!inTime,in_time:inTime,out_time:outTime});
 }
+// S12: punched in but no out time. Today only once the shift is over (7:45 PM).
+function attOutMissing(dateStr,inTime,outTime){
+  if(!inTime||outTime)return false;
+  if(dateStr<td())return true;
+  return dateStr===td()&&isAttendanceLocked();
+}
+const OUT_MISSING_HTML='<span title="In time saved but no out time — please fix" style="font-size:10px;font-weight:700;color:var(--amber);background:#fff8e7;border:1px solid #ffe0a3;border-radius:20px;padding:2px 8px;white-space:nowrap">⚠ Out time missing</span>';
 function calcHours(id){const i=v(`att-in-${id}`)?.value,o=v(`att-out-${id}`)?.value;if(!i||!o)return;const[ih,im]=i.split(':').map(Number);const[oh,om]=o.split(':').map(Number);const m=(oh*60+om)-(ih*60+im);if(m>0){const el=v(`att-hrs-${id}`);if(el)el.textContent=(m/60).toFixed(1)+'h';}}
 async function togAtt(staffId,isPresent){
   if(isAttendanceLocked()){toast('🔒 Attendance locked after 7:45 PM. Use Staff Detail to correct.','var(--amber)');renderAtt();return;}
@@ -6687,6 +6679,7 @@ async function renderAttHistory(){
             <div style="width:26px;height:26px;border-radius:50%;background:${col};display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#fff;flex-shrink:0">${ini}</div>
             <div style="flex:1;min-width:0"><div style="font-size:11px;font-weight:600">${s.name}</div><div style="font-size:10px;color:var(--ink3)">${s.role||'Staff'}</div></div>
             <div style="font-size:11px;font-weight:600;color:${statusColor}">${statusText}</div>
+            ${attOutMissing(dateVal,att.in_time,att.out_time)?OUT_MISSING_HTML:''}
             ${att.hours?`<div style="font-size:10px;color:var(--ink3)">${att.hours}h</div>`:''}
           </div>`;
         }).join('')}
@@ -6694,15 +6687,33 @@ async function renderAttHistory(){
     </div>`;
 }
 
-async function adjSalary(staffId, direction){
+// Salary table buttons for the chosen month (owner decision):
+// + saves the typed amount as that month's salary payment (only one per
+//   staff and month; the server refuses a second);
+// − removes that month's payment if it was a mistake, so it can be paid again.
+let _salRows={};
+function adjSalary(staffId,direction){return withSaveLock('sal-'+staffId,null,()=>_adjSalary(staffId,direction));}
+async function _adjSalary(staffId, direction){
+  const month=v('sal-month')?.value||tM();
+  const row=_salRows[staffId];
+  const monthName=new Date(month+'-01T00:00:00').toLocaleDateString('en-IN',{month:'long',year:'numeric'});
   const inp=v(`sal-adj-${staffId}`);
-  const amt=parseFloat(inp?.value||0);
-  if(!amt||amt<=0){toast('Enter an amount first','var(--rose)');inp?.focus();return;}
-  const finalAmt=direction>0?amt:-amt;
-  const r=await apiCall('PATCH',`/staff/${staffId}/salary`,{adjustment:finalAmt});
-  if(!r)return;
-  inp.value='';
-  toast(`${direction>0?'+':'-'}₹${fmt(Math.abs(finalAmt))} salary ${direction>0?'added':'deducted'}`,'var(--emerald)');
+  if(direction>0){
+    const amt=parseFloat(inp?.value||0);
+    if(!amt||amt<=0){toast('Enter an amount first','var(--rose)');inp?.focus();return;}
+    const r=await apiCall('POST','/salary/pay',{staff_id:staffId,pay_month:month,total_paid:amt,
+      base_amount:row?.summary?.base_earned||0,commission:row?.summary?.commission_amt||0,
+      notes:'Salary table'});
+    if(!r)return;
+    if(inp)inp.value='';
+    toast(`₹${fmt(amt)} salary paid for ${monthName}`,'var(--emerald)');
+  } else {
+    if(!row||!row.paid_this_month){toast(`No salary payment for ${monthName} to remove`,'var(--rose)');return;}
+    if(!confirm(`Remove the ${monthName} salary payment of ${fmt(row.paid_this_month)} for ${row.staff.name}?`))return;
+    const r=await apiCall('DELETE',`/salary/pay?staff_id=${staffId}&pay_month=${encodeURIComponent(month)}`);
+    if(!r)return;
+    toast(`${monthName} salary payment removed`,'var(--amber)');
+  }
   renderSalary();
 }
 
@@ -6745,7 +6756,7 @@ async function renderPendingDues(){
           <button onclick="deleteBridal(${b.id},'${b.job_no}')" style="background:var(--rose);color:#fff;border:none;border-radius:6px;padding:5px 12px;cursor:pointer;font-size:11px;font-family:'Inter',sans-serif">
             <i class="fas fa-trash"></i> Delete
           </button>
-          <button onclick="recordPayment(${b.id},'${b.client_name}',${b.balance_due||0})"
+          <button onclick="recordPayment(${b.id},${jsq(b.client_name)},${b.balance_due||0})"
             style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px;font-family:'Inter',sans-serif">
             <i class="fas fa-rupee-sign"></i> Pay
           </button>
@@ -6790,12 +6801,11 @@ async function renderPendingDues(){
 
 async function recordPayment(bookingId,clientName,balanceDue){
   const modal=v('inv-modal');if(!modal)return;
-  const safeName=String(clientName||'').replace(/'/g,'');
   modal.innerHTML=`
   <div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
   <div style="background:var(--surface);border-radius:var(--r12);padding:22px 24px;width:380px;max-width:94vw;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
     <div style="font-size:15px;font-weight:700;margin-bottom:4px;color:var(--ink)"><i class="fas fa-rupee-sign" style="color:var(--emerald)"></i> Record Payment</div>
-    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">${safeName} · Balance due: <b style="color:var(--rose)">${fmt(balanceDue)}</b></div>
+    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">${clientName||''} · Balance due: <b style="color:var(--rose)">${fmt(balanceDue)}</b></div>
     <div style="display:flex;flex-direction:column;gap:10px">
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Amount Received (₹)</label>
         <input id="pay-amt" type="number" value="${balanceDue}" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:13px;font-weight:600;background:var(--surface);margin-top:4px"></div>
@@ -6816,7 +6826,7 @@ async function recordPayment(bookingId,clientName,balanceDue){
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
       <button onclick="closeInvModal()" style="background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:6px;padding:8px 16px;cursor:pointer;font-size:12px">Cancel</button>
-      <button onclick="submitBridalPayment(${bookingId},'${safeName}',${balanceDue})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-check"></i> Save Payment</button>
+      <button onclick="submitBridalPayment(${bookingId},${jsq(clientName||'')},${balanceDue})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-check"></i> Save Payment</button>
     </div>
   </div>`;
   modal.style.display='flex';
@@ -7006,34 +7016,20 @@ async function renderSvcRevReport(){
 }
 async function renderStaffPerfReport(){
   const tb=v('perf-tb');if(!tb)return;
+  // Same numbers as each staff card's month detail (server formula)
   const rows=await apiCall('GET','/reports/staff-performance');if(!rows)return;
-  if(!rows.length){tb.innerHTML='<tr><td colspan="4" style="text-align:center;color:var(--ink4);padding:16px">No staff data</td></tr>';return;}
+  if(!rows.length){tb.innerHTML='<tr><td colspan="5" style="text-align:center;color:var(--ink4);padding:16px">No staff data</td></tr>';return;}
   tb.innerHTML=rows.map(s=>{
-    const daysInMo=s.days_in_month||30;
-    const baseSalary=s.base_salary||0;
-    const perDay=baseSalary/daysInMo;
-    const dp=s.present_days||0;
-    const halfDays=s.half_day_count||0;
-    const effDays=dp>=halfDays?dp-(halfDays*0.5):dp+(halfDays*0.5);
-    // First 2 absent-day-equivalents/month are free (paid holiday); two
-    // half-days combine into one full-day-equivalent. Only equivalent
-    // days beyond the free allowance are deducted, at the per-day rate.
-    const fullAbsentDays=Math.max(0,daysInMo-dp-(s.day_off_count||0));
-    const absentEquivDays=fullAbsentDays+(halfDays*0.5);
-    const chargeableAbsentDays=Math.max(0,absentEquivDays-2);
-    const baseEarned=Math.round(baseSalary-(chargeableAbsentDays*perDay));
-    const morningPay=(s.morning_duty_count||0)*150;
-    const monthRev=s.monthly_revenue||0;
+    const dp=s.present_days||0,halfDays=s.half_day_count||0;
     const isFixed=s.salary_type==='fixed';
-    const commPct=isFixed?0:(monthRev>=100000?0.03:0.02);
-    const commAmt=isFixed?0:Math.round(monthRev*commPct);
-    const totalSalary=baseEarned+commAmt+morningPay;
-    const tierTxt=isFixed?'Fixed salary — no commission':(monthRev>=100000?'3% (≥₹1L)':'2% (<₹1L)');
+    const tierTxt=isFixed?'Fixed salary — no commission':((s.monthly_revenue||0)>=100000?'3% (≥₹1L)':'2% (<₹1L)');
+    const timing=s.timing_net||0;
     return `<tr>
     <td><b>${s.name}</b><br><small style="color:var(--ink3)">${s.role||''}</small></td>
     <td style="text-align:center">${s.services_count||0}<br><small style="color:var(--ink3)">${dp} days${halfDays?` (½×${halfDays})`:''}</small></td>
-    <td style="text-align:right">${fmt(monthRev)}<br><small style="color:var(--ink3)">${tierTxt}</small></td>
-    <td style="text-align:right;font-weight:600;color:var(--emerald)">${fmt(totalSalary)}<br><small style="color:var(--ink3)">base ${fmt(baseEarned)} + comm ${fmt(commAmt)}${morningPay?` + ${fmt(morningPay)} morning`:''}</small></td>
+    <td style="text-align:right">${fmt(s.monthly_revenue||0)}</td>
+    <td style="text-align:right">${fmt(s.commission_amt||0)}<br><small style="color:var(--ink3)">${tierTxt}</small></td>
+    <td style="text-align:right;font-weight:600;color:var(--emerald)">${fmt(s.total_salary||0)}<br><small style="color:var(--ink3)">base ${fmt(s.base_earned||0)} + comm ${fmt(s.commission_amt||0)}${s.morning_duty_pay?` + ${fmt(s.morning_duty_pay)} morning`:''}${timing?` ${timing>0?'+':'−'} ${fmt(Math.abs(timing))} timing`:''}</small></td>
   </tr>`;
   }).join('');
 }
@@ -7198,9 +7194,9 @@ async function loadBridalNotifications(){
           </div>
           <div style="display:flex;gap:5px;margin-top:5px;flex-wrap:wrap">
             ${phoneClean?`<a href="tel:${phoneClean}" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px;font-weight:700;text-decoration:none">📞 Call Now</a>`:''}
-            ${phoneClean?`<button onclick="sendMakeupReminderWa(${u.id},'${String(u.fn_name).replace(/'/g,'')}','${u.fn_date}','${u.fn_time||''}',this)" title="Send WhatsApp Reminder" style="background:#128C7E;color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:12px;line-height:1"><i class="fab fa-whatsapp"></i></button>`:''}
+            ${phoneClean?`<button onclick="sendMakeupReminderWa(${u.id},${jsq(u.fn_name)},'${u.fn_date}','${u.fn_time||''}',this)" title="Send WhatsApp Reminder" style="background:#128C7E;color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:12px;line-height:1"><i class="fab fa-whatsapp"></i></button>`:''}
             <button onclick="v('notif-panel').classList.remove('show');showBridalDetail(${u.id})" style="background:var(--sky);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">View Booking</button>
-            ${u.balance_due>0?`<button onclick="v('notif-panel').classList.remove('show');recordPayment(${u.id},'${String(u.name).replace(/'/g,'')}',${u.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">💰 Pay</button>`:''}
+            ${u.balance_due>0?`<button onclick="v('notif-panel').classList.remove('show');recordPayment(${u.id},${jsq(u.name)},${u.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">💰 Pay</button>`:''}
             <button onclick="v('notif-panel').classList.remove('show');go(null,'bridal');setTimeout(()=>editBridal(${u.id}),300)" style="background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">✏️ Edit</button>
             <button onclick="v('notif-panel').classList.remove('show');deleteBridal(${u.id},'${String(u.job_no).replace(/'/g,'')}').then(()=>loadAllNotifications())" style="background:var(--surface);color:var(--rose);border:1px solid var(--rose);border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">🗑️ Delete</button>
           </div>
@@ -7302,13 +7298,13 @@ async function renderInquiries(search){
     </select></td>
     <td style="max-width:120px;font-size:11px;color:var(--ink3)">${inq.notes||'—'}</td>
     <td style="white-space:nowrap">
-      <button onclick="sendInquiryWa(${inq.id},'${inq.phone||''}','${inq.name.replace(/'/g,'')}')" style="background:none;border:none;cursor:pointer;font-size:16px" title="Send WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>
+      <button onclick="sendInquiryWa(${inq.id},${jsq(inq.phone||'')},${jsq(inq.name)})" style="background:none;border:none;cursor:pointer;font-size:16px" title="Send WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>
       <div style="position:relative;display:inline-block">
         <button onclick="toggleRowMenu('inq-menu-${inq.id}')" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;font-weight:700;color:var(--ink3)">⋮</button>
         <div id="inq-menu-${inq.id}" class="row-dropdown-menu" style="display:none;position:absolute;right:0;top:110%;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:99;min-width:150px;overflow:hidden">
-          <div onclick="sendInquiryBooklet(${inq.id},'${inq.name.replace(/'/g,'')}');toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-file-pdf" style="width:14px;color:var(--amber)"></i> Send Booklet</div>
+          <div onclick="sendInquiryBooklet(${inq.id},${jsq(inq.name)});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-file-pdf" style="width:14px;color:var(--amber)"></i> Send Booklet</div>
           <div onclick="editInquiry(${inq.id});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-edit" style="width:14px;color:var(--teal)"></i> Edit</div>
-          <div onclick="deleteInquiry(${inq.id},'${inq.name.replace(/'/g,'')}');toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
+          <div onclick="deleteInquiry(${inq.id},${jsq(inq.name)});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
         </div>
       </div>
     </td>

@@ -74,6 +74,20 @@ them: `tests/db_part3c/README.md`.
 - `part3c_test.py after` must print `RESULT: ALL PASS` (exit code 0).
 - `ui3c_browser.py after` must print `RESULT: ALL PASS`.
 
+### Part 3D staff, attendance and salary tests (still pending)
+
+Part 3D ("Part 3D: staff, attendance, salary") was committed **without** its
+database tests, because the test database couldn't be reached at the time
+(the checks that don't need the database passed). They **must run and pass**
+in the final full test before anything from `fix/report-fixes` is deployed.
+If they don't pass, don't deploy. Same rules (test schema only, outside
+salon hours). Scripts and how to run them: `tests/db_part3d/README.md`.
+
+- `part3d_test.py after` must print `RESULT: ALL PASS` (exit code 0). That
+  includes the 3-way check: for every staff member, for November and
+  December, Salary table = staff card = Staff Performance (show the table).
+- `salary3d_offline.py` and `ui3d_offline.py` must print `RESULT: ALL PASS`.
+
 ## After deploy, check the log
 
 ```bash

@@ -144,8 +144,9 @@ class AttendanceUpsert(BaseModel):
     staff_id: int
     att_date: date
     is_present: bool
-    half_day: bool = False
-    morning_duty: bool = False   # Extra ₹150 for morning duty
+    # None (not sent, e.g. a time-only save) = keep the day's existing value
+    half_day: Optional[bool] = None
+    morning_duty: Optional[bool] = None   # Extra ₹150 for morning duty
     in_time: Optional[str] = None
     out_time: Optional[str] = None
 
