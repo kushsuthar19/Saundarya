@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Saundarya watchdog every minute
+
+[Timer]
+# First check 2 minutes after boot (gives the app time to start), then every minute.
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

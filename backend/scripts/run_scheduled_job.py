@@ -15,7 +15,8 @@ Usage:
     python3 -m backend.scripts.run_scheduled_job <job_name>
 
 <job_name> is one of: winback_30, winback, membership_expiry, auto_day_off,
-bridal_auto_complete
+bridal_auto_complete, membership_inactivity, appt_reminder
+(appt_reminder also runs at the end of membership_expiry, 09:05)
 """
 import asyncio
 import logging
@@ -30,6 +31,8 @@ JOBS = {
     "membership_expiry": "run_membership_expiry_job",
     "auto_day_off": "run_auto_day_off_job",
     "bridal_auto_complete": "run_bridal_auto_complete_job",
+    "membership_inactivity": "run_membership_inactivity_job",
+    "appt_reminder": "run_appt_reminder_job",
 }
 
 
@@ -38,7 +41,9 @@ async def main(job_name: str) -> int:
     from backend.services import scheduler as job_module
 
     func = getattr(job_module, JOBS[job_name])
-    await init_pool()
+    # One connection is all a job needs; closed again in the finally below,
+    # so a job holds a single DB session only while it runs.
+    await init_pool(min_size=1, max_size=1)
     try:
         await func()
         return 0

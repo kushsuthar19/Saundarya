@@ -13,6 +13,8 @@ import oracledb
 
 from backend.core.config import settings
 from backend.core.database import get_db
+from backend.core.ist import today_ist, now_ist, fy_start_year, fy_bounds
+from backend.core.payments import amount_sql, filter_sql, METHODS
 from backend.core.security import get_current_user, require_admin
 from backend.schemas.schemas import (
     AppointmentCreate, AppointmentOut,
@@ -23,6 +25,7 @@ from backend.schemas.schemas import (
 )
 from backend.services.pdf_service import generate_bridal_invoice, generate_sider_invoice
 from backend.services.whatsapp_service import send_whatsapp_message, build_bridal_invoice_message, send_whatsapp_template
+from backend.services import inquiry_meta as inq_meta
 from backend.core.security import hash_password
 
 logger = logging.getLogger(__name__)
@@ -116,30 +119,93 @@ def _compute_day_timing(in_time, out_time):
 appt_router = APIRouter(prefix="/appointments", tags=["appointments"])
 
 
+APPT_COLS = "id,client_name,phone,service,appt_date,appt_time,staff_id,staff_name,advance,status,notes,created_at"
+
+
 @appt_router.get("", response_model=List[AppointmentOut])
 async def list_appointments(
     appt_date: Optional[date] = Query(None),
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    limit: Optional[int] = Query(None, ge=1, le=1000),
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """All appointments (newest date first), or one day's with appt_date.
+    limit is honoured when given (the dashboard asks for today's only)."""
     cursor = db.cursor()
-    sql = """SELECT id, client_name, phone, service, appt_date, appt_time,
-                    staff_id, staff_name, advance, status, notes, created_at
-             FROM appointments WHERE 1=1"""
+    sql = f"SELECT {APPT_COLS} FROM appointments WHERE 1=1"
     params = []
     if appt_date:
-        sql += " AND appt_date = TO_DATE(:1,'YYYY-MM-DD')"; params.append(str(appt_date))
+        params.append(str(appt_date)); sql += f" AND appt_date = TO_DATE(:{len(params)},'YYYY-MM-DD')"
     if status:
-        sql += " AND status = :2"; params.append(status)
+        params.append(status); sql += f" AND status = :{len(params)}"
     if search:
-        sql += " AND UPPER(client_name) LIKE :3"; params.append(f"%{search.upper()}%")
+        params.append(f"%{search.upper()}%"); sql += f" AND UPPER(client_name) LIKE :{len(params)}"
     sql += " ORDER BY appt_date DESC, appt_time"
+    if limit:
+        params.append(limit); sql += f" FETCH FIRST :{len(params)} ROWS ONLY"
     await cursor.execute(sql, params)
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
     return [dict(zip(cols, r)) for r in rows]
+
+
+# ── Appointment advance (Part 3C, from now on only) ─────────────────────
+# The advance is a Daily Entry bill AP-ADV-<appointment id>, dated the day it
+# is taken (India date), so it counts in that day's revenue and in Cash/UPI/
+# Card. A changed advance gets an adjustment bill AP-ADJ-<n> (minus when
+# lowered). Like bridal bills they add to the client's total spent, are not a
+# visit and earn no points. The final bill takes the unused advance off with
+# a "Less: appointment advance (Appt: <id>)" line (entries.py). A cancelled
+# appointment's advance stays in revenue and is not taken off.
+
+@appt_router.get("/advance-available")
+async def appt_advance_for_phone(
+    phone: str = Query(...),
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Unused appointment advances of this phone (last 10 digits), for the
+    final bill to take off. Cancelled appointments and advances already on
+    a bill are left out; old appointments with no AP-ADV bill too."""
+    from backend.routers.entries import appt_advance_available
+    cursor = db.cursor()
+    await cursor.execute(
+        """SELECT a.id, TO_CHAR(a.appt_date,'YYYY-MM-DD'), a.service, a.appt_time FROM appointments a
+           WHERE a.status <> 'Cancelled' AND a.phone IS NOT NULL
+             AND SUBSTR(REGEXP_REPLACE(a.phone,'[^0-9]',''),-10) = SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)
+             AND EXISTS (SELECT 1 FROM daily_entries d WHERE d.inv_no = 'AP-ADV-' || a.id)
+           ORDER BY a.appt_date, a.id""",
+        [phone]
+    )
+    out = []
+    for aid, ad, svc, at in await cursor.fetchall():
+        amt = await appt_advance_available(cursor, aid)
+        if amt > 0:
+            out.append({"appt_id": aid, "appt_date": ad, "service": svc, "appt_time": at, "amount": amt})
+    return out
+
+
+async def _appt_bill(cursor, inv_no, appt_id, client_name, phone, amount, pay_method, user_id, adjustment=False):
+    cl_id = await _bridal_client(cursor, client_name, phone, source='Appointment')
+    await _bridal_bill(
+        cursor, inv_no, cl_id, f"{client_name} (Appointment Advance)", phone,
+        today_ist().strftime('%Y-%m-%d'), 'Appointment Advance',
+        f"Appointment advance{' adjustment' if adjustment else ''} (Appt: {appt_id})",
+        amount, pay_method or 'Cash', f"Advance for appointment #{appt_id}", user_id)
+
+
+async def _appt_advance_used_on(cursor, appt_id):
+    """inv_no of the final bill that took this appointment's advance off, else None."""
+    from backend.routers.entries import APPT_ADV_LINE
+    await cursor.execute(
+        """SELECT d.inv_no FROM entry_items i JOIN daily_entries d ON d.id = i.entry_id
+           WHERE i.service_name = :1 FETCH FIRST 1 ROW ONLY""",
+        [f"{APPT_ADV_LINE}{appt_id})"]
+    )
+    row = await cursor.fetchone()
+    return row[0] if row else None
 
 
 @appt_router.post("", response_model=AppointmentOut, status_code=201)
@@ -148,26 +214,39 @@ async def create_appointment(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """The appointment and, if it has an advance, its AP-ADV bill: ONE
+    transaction. Saves the staff link (staff_id) as well as the name."""
     cursor = db.cursor()
     ad = str(data.appt_date) if data.appt_date else None
-    await cursor.execute(
-        """INSERT INTO appointments (client_name, phone, service, appt_date, appt_time,
-           staff_id, staff_name, advance, status, notes, created_by)
-           VALUES (:1,:2,:3,TO_DATE(:4,'YYYY-MM-DD'),:5,:6,:7,:8,:9,:10,:11)
-           RETURNING id INTO :12""",
-        [data.client_name, data.phone, data.service, ad, data.appt_time,
-         data.staff_id, data.staff_name, data.advance, data.status, data.notes,
-         int(current_user["id"]), cursor.var(oracledb.NUMBER)]
-    )
-    new_id = int(cursor.bindvars[-1].getvalue()[0])
-    await db.commit()
-    await cursor.execute(
-        "SELECT id,client_name,phone,service,appt_date,appt_time,staff_id,staff_name,advance,status,notes,created_at FROM appointments WHERE id=:1",
-        [new_id]
-    )
+    try:
+        await cursor.execute(
+            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO appointments (client_name, phone, service, appt_date, appt_time,
+               staff_id, staff_name, advance, status, notes, created_by)
+               VALUES (:1,:2,:3,TO_DATE(:4,'YYYY-MM-DD'),:5,:6,:7,:8,:9,:10,:11)
+               RETURNING id INTO :12""",
+            [data.client_name, data.phone, data.service, ad, data.appt_time,
+             data.staff_id, data.staff_name, data.advance, data.status, data.notes,
+             int(current_user["id"]), cursor.var(oracledb.NUMBER)]
+        )
+        new_id = int(cursor.bindvars[-1].getvalue()[0])
+        if float(data.advance or 0) > 0:
+            await _appt_bill(cursor, f"AP-ADV-{new_id}", new_id, data.client_name, data.phone,
+                             float(data.advance), data.advance_pay_method, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Appointment save failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the appointment. Nothing was saved. Please try again.")
+    # The appointment is saved: an open inquiry with this phone becomes Converted
+    converted = await inq_meta.auto_convert(db, data.phone, "Appointment", f"#{new_id}", int(current_user["id"]))
+    await cursor.execute(f"SELECT {APPT_COLS} FROM appointments WHERE id=:1", [new_id])
     row = await cursor.fetchone()
     cols = [d[0].lower() for d in cursor.description]
-    return dict(zip(cols, row))
+    out = dict(zip(cols, row))
+    out["inquiry_converted"] = converted
+    return out
 
 
 @appt_router.get("/{appt_id}")
@@ -183,7 +262,6 @@ async def get_appt(
     )
     row = await cursor.fetchone()
     if not row:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Appointment not found")
     cols = [d[0].lower() for d in cursor.description]
     return dict(zip(cols, row))
@@ -194,36 +272,120 @@ async def delete_appt(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Owner only. ONE transaction: the appointment and its unused advance
+    bills (AP-ADV / AP-ADJ, with their total spent). Refused when the
+    advance was already taken off a final bill."""
     cursor = db.cursor()
     try:
-        await cursor.execute("DELETE FROM appointments WHERE id=:1", [appt_id])
+        await cursor.execute("SELECT id FROM appointments WHERE id=:1 FOR UPDATE", [appt_id])
+        if not await cursor.fetchone():
+            return {"deleted": appt_id}
+        used_on = await _appt_advance_used_on(cursor, appt_id)
+        if used_on:
+            raise HTTPException(400, f"This appointment's advance is already taken off bill {used_on}. Remove it from that bill first.")
+        await cursor.execute(
+            """SELECT id, client_id, net_total FROM daily_entries
+               WHERE (inv_no LIKE 'AP-ADV-%' OR inv_no LIKE 'AP-ADJ-%') AND services LIKE :1""",
+            [f"%(Appt: {appt_id})%"]
+        )
+        for eid, cid, net in await cursor.fetchall():
+            if cid and net:
+                await cursor.execute(
+                    """UPDATE /*+ DISABLE_PARALLEL_DML */ clients
+                       SET total_spent = GREATEST(0, NVL(total_spent,0) - :1), updated_at = SYSTIMESTAMP WHERE id = :2""",
+                    [float(net), cid])
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM entry_items WHERE entry_id=:1", [eid])
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM daily_entries WHERE id=:1", [eid])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM appointments WHERE id=:1", [appt_id])
         await db.commit()
         return {"deleted": appt_id}
+    except HTTPException:
+        await db.rollback(); raise
     except Exception as e:
         await db.rollback()
-        from fastapi import HTTPException
-        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+        logger.error(f"Appointment delete {appt_id} failed, nothing deleted: {e}")
+        raise HTTPException(status_code=500, detail="Could not delete the appointment. Nothing was deleted. Please try again.")
 
 @appt_router.patch("/{appt_id}")
 async def update_appt(
     appt_id: int,
     data: dict,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Staff and owner can edit (owner decision). The date is sent to the
+    database with an explicit YYYY-MM-DD format (it used to depend on the
+    session's date format and fail). Saves staff_id as well as the name. A
+    changed advance gets an AP-ADJ bill (minus when lowered), dated today, in
+    the same transaction."""
     cursor = db.cursor()
-    fields = []
-    values = []
-    allowed = ['client_name','phone','service','appt_date','appt_time','staff_name','advance','status','notes']
-    for k,v2 in data.items():
-        if k in allowed:
+    allowed = ['client_name','phone','service','appt_date','appt_time','staff_id','staff_name','advance','status','notes']
+    if 'status' in data and data['status'] not in ("Confirmed", "Pending", "Completed", "Cancelled"):
+        raise HTTPException(400, "Status must be Confirmed, Pending, Completed or Cancelled")
+    fields, values = [], []
+    for k, v2 in data.items():
+        if k not in allowed:
+            continue
+        if v2 == "":
+            v2 = None
+        if k == 'appt_date':
+            if v2:
+                try:
+                    v2 = date.fromisoformat(str(v2)[:10]).isoformat()
+                except ValueError:
+                    raise HTTPException(400, "Date must be YYYY-MM-DD")
+            fields.append(f"appt_date=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
+        elif k == 'staff_id':
+            v2 = int(v2) if v2 not in (None, "") else None
+            fields.append(f"staff_id=:{len(values)+1}")
+        elif k == 'advance':
+            v2 = float(v2 or 0)
+            fields.append(f"advance=:{len(values)+1}")
+        else:
             fields.append(f"{k}=:{len(values)+1}")
-            values.append(v2)
+        values.append(v2)
     if not fields:
         return {"error": "No valid fields"}
-    values.append(appt_id)
-    await cursor.execute(f"UPDATE appointments SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}", values)
-    await db.commit()
+    try:
+        await cursor.execute(
+            "SELECT client_name, phone, NVL(advance,0) FROM appointments WHERE id=:1 FOR UPDATE", [appt_id])
+        prev = await cursor.fetchone()
+        if not prev:
+            raise HTTPException(404, "Appointment not found")
+        prev_name, prev_phone, prev_adv = prev
+        new_adv = float(data['advance'] or 0) if 'advance' in data else float(prev_adv or 0)
+        delta = round(new_adv - float(prev_adv or 0), 2)
+        if delta:
+            used_on = await _appt_advance_used_on(cursor, appt_id)
+            if used_on:
+                raise HTTPException(400, f"This advance is already taken off bill {used_on}; it can't be changed.")
+            pay_m = data.get('advance_pay_method') or 'Cash'
+            if delta < 0 and str(pay_m).startswith('Split'):
+                raise HTTPException(400, "Choose one payment method for an advance that is lowered.")
+        values.append(appt_id)
+        await cursor.execute(
+            f"UPDATE /*+ DISABLE_PARALLEL_DML */ appointments SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
+            values)
+        if delta:
+            name = data.get('client_name') or prev_name
+            phone = data.get('phone', prev_phone)
+            # First advance on an appointment saved without one -> its AP-ADV
+            # bill; otherwise an adjustment for the difference.
+            await cursor.execute("SELECT COUNT(*) FROM daily_entries WHERE inv_no=:1", [f"AP-ADV-{appt_id}"])
+            has_adv_bill = (await cursor.fetchone())[0] > 0
+            if not has_adv_bill and float(prev_adv or 0) == 0:
+                inv = f"AP-ADV-{appt_id}"; adj = False
+            else:
+                await cursor.execute("SELECT seq_inv.NEXTVAL FROM DUAL")
+                inv = f"AP-ADJ-{(await cursor.fetchone())[0]}"; adj = True
+            await _appt_bill(cursor, inv, appt_id, name, phone, delta, pay_m, int(current_user["id"]), adjustment=adj)
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Appointment edit {appt_id} failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the changes. Nothing was changed. Please try again.")
     return {"updated": appt_id}
 
 @appt_router.patch("/{appt_id}/status")
@@ -238,7 +400,7 @@ async def update_status(
         raise HTTPException(400, f"Status must be one of {allowed}")
     cursor = db.cursor()
     await cursor.execute(
-        "UPDATE appointments SET status=:1, updated_at=SYSTIMESTAMP WHERE id=:2",
+        "UPDATE /*+ DISABLE_PARALLEL_DML */ appointments SET status=:1, updated_at=SYSTIMESTAMP WHERE id=:2",
         [status, appt_id]
     )
     if cursor.rowcount == 0:
@@ -261,7 +423,7 @@ async def list_staff(
 ):
     cursor = db.cursor()
     from datetime import date
-    today = date.today()
+    today = today_ist()
     month_start = today.strftime('%Y-%m-01')
     month_end = today.strftime('%Y-%m-') + str(today.day).zfill(2)
 
@@ -269,6 +431,7 @@ async def list_staff(
         """SELECT s.id, s.name, s.role, s.phone, s.join_date, s.base_salary, s.commission_pct,
                   NVL(s.salary_type,'commission') AS salary_type,
                   s.days_present, s.total_services, s.comm_earned, s.paid_salary, s.av_class, s.is_active,
+                  s.device_user_id,
                   NVL(SUM(CASE WHEN a.half_day=1 THEN 1 ELSE 0 END), 0) AS half_day_count,
                   NVL(SUM(CASE WHEN a.morning_duty=1 THEN 1 ELSE 0 END), 0) AS morning_duty_count,
                   NVL(SUM(CASE WHEN a.is_present=1 THEN 1 ELSE 0 END), 0) AS monthly_days_present,
@@ -293,7 +456,7 @@ async def list_staff(
            WHERE s.is_active=1
            GROUP BY s.id, s.name, s.role, s.phone, s.join_date, s.base_salary, s.commission_pct,
                     s.salary_type, s.days_present, s.total_services, s.comm_earned, s.paid_salary,
-                    s.av_class, s.is_active
+                    s.av_class, s.is_active, s.device_user_id
            ORDER BY s.name""",
         [month_start, month_end, month_start, month_end, month_start, month_end]
     )
@@ -313,11 +476,19 @@ async def create_staff(
 
     # Create user account for staff login if username+password provided
     if data.username and data.password:
-        await cursor.execute(
-            """INSERT INTO users (username, full_name, hashed_pw, role)
-               VALUES (:1,:2,:3,'staff') RETURNING id INTO :4""",
-            [data.username, data.name, hash_password(data.password), cursor.var(oracledb.NUMBER)]
-        )
+        await cursor.execute("SELECT COUNT(*) FROM users WHERE username=:1", [data.username])
+        if (await cursor.fetchone())[0]:
+            raise HTTPException(status_code=400, detail="This username is already taken")
+        try:
+            await cursor.execute(
+                """INSERT INTO users (username, full_name, hashed_pw, role)
+                   VALUES (:1,:2,:3,'staff') RETURNING id INTO :4""",
+                [data.username, data.name, hash_password(data.password), cursor.var(oracledb.NUMBER)]
+            )
+        except oracledb.IntegrityError:
+            # same username saved at the same moment by someone else
+            await db.rollback()
+            raise HTTPException(status_code=400, detail="This username is already taken")
         uid_val = cursor.bindvars[-1].getvalue()
         user_id = int(uid_val[0] if isinstance(uid_val, list) else uid_val)
 
@@ -369,101 +540,146 @@ async def check_duplicate_staff(
     return {"duplicate": False}
 
 
-@staff_router.get("/{staff_id}/month-detail")
-async def staff_month_detail(
-    staff_id: int,
-    month: Optional[str] = Query(None, description="YYYY-MM, defaults to current month"),
-    current_user: dict = Depends(require_admin),
-    db: oracledb.AsyncConnection = Depends(get_db),
-):
-    cursor = db.cursor()
-    from datetime import date as _date
+# ── Monthly salary: ONE formula ─────────────────────────────────────────
+# The staff card (month detail), the Salary table and Reports' Staff
+# Performance all use _month_salary(), so they always show the same numbers.
+# The rules are the ones the owner confirmed in the month detail: arrival /
+# departure times, Rs.20/50 late fines, half day, Rs.20/40 overtime, the first
+# 2 absent-day-equivalents free, 2 half days = 1 absent day, closed days cost
+# nothing, morning duty Rs.150, commission 2% / 3% from Rs.1,00,000 business,
+# none for fixed-salary staff.
+FREE_HOLIDAYS_PER_MONTH = 2
+
+
+# K2 (owner rule): a change of base salary or salary type applies from the
+# current month on; earlier months keep the values they had. The old values
+# are kept as rows in the existing system_config table (no new table or
+# column): key 'staff_pay_history:<staff id>', value a JSON list of
+# {"until": "YYYY-MM", "base_salary": n, "salary_type": "..."} - the values
+# that were in effect up to and including that month.
+PAY_HISTORY_KEY = "staff_pay_history:"
+
+
+async def _pay_histories(cursor, staff_id=None):
+    """{staff_id: [entries sorted by 'until']} from system_config."""
+    import json
+    if staff_id is None:
+        await cursor.execute(
+            "SELECT config_key, config_value FROM system_config WHERE config_key LIKE :1",
+            [PAY_HISTORY_KEY + "%"])
+    else:
+        await cursor.execute(
+            "SELECT config_key, config_value FROM system_config WHERE config_key = :1",
+            [f"{PAY_HISTORY_KEY}{staff_id}"])
+    out = {}
+    for key, val in await cursor.fetchall():
+        try:
+            sid = int(key[len(PAY_HISTORY_KEY):])
+            out[sid] = sorted(json.loads(val or "[]"), key=lambda e: e["until"])
+        except (ValueError, KeyError, TypeError):
+            logger.warning(f"Ignoring unreadable {key} in system_config")
+    return out
+
+
+def _pay_values_for_month(staff_info, history, month):
+    """staff_info with the base salary / type that applied in `month`."""
+    for e in history or []:
+        if month <= e["until"]:
+            return {**staff_info, "base_salary": e.get("base_salary") or 0,
+                    "salary_type": e.get("salary_type") or "commission"}
+    return staff_info
+
+
+def _month_bounds(month: Optional[str]):
     import calendar
     if not month:
-        month = _date.today().strftime('%Y-%m')
-    yr, mo = int(month[:4]), int(month[5:7])
-    days_in_month = calendar.monthrange(yr, mo)[1]
-    month_start = f"{yr}-{mo:02d}-01"
-    month_end = f"{yr}-{mo:02d}-{days_in_month:02d}"
+        month = today_ist().strftime('%Y-%m')
+    try:
+        yr, mo = int(month[:4]), int(month[5:7])
+        if month[4] != '-' or not 1 <= mo <= 12:
+            raise ValueError
+    except (ValueError, IndexError):
+        raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
+    dim = calendar.monthrange(yr, mo)[1]
+    return f"{yr}-{mo:02d}", yr, mo, dim, f"{yr}-{mo:02d}-01", f"{yr}-{mo:02d}-{dim:02d}"
 
-    # Staff base info
-    await cursor.execute(
-        "SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission') FROM staff WHERE id=:1",
-        [staff_id]
-    )
-    srow = await cursor.fetchone()
-    if not srow:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=404, detail="Staff not found")
-    staff_info = {"id": srow[0], "name": srow[1], "role": srow[2], "base_salary": srow[3] or 0,
-                  "device_user_id": srow[4], "salary_type": srow[5]}
 
-    # Day-by-day attendance for the month
+async def _load_month_data(cursor, month_start, month_end, staff_id=None):
+    """Attendance, services and closed days of a month, for one staff member
+    (staff_id) or everyone, in 3 queries. Returns
+    (attendance {staff_id: {date: row}}, services {staff_id: [rows]}, closed days)."""
+    where_staff = " AND staff_id=:3" if staff_id is not None else ""
+    params = [month_start, month_end] + ([staff_id] if staff_id is not None else [])
     try:
         await cursor.execute(
-            """SELECT TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
+            f"""SELECT staff_id, TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
                       hours_worked, NVL(half_day,0) as half_day, NVL(morning_duty,0) as morning_duty,
                       morning_in_time, morning_out_time, id
                FROM attendance
-               WHERE staff_id=:1 AND att_date>=TO_DATE(:2,'YYYY-MM-DD') AND att_date<=TO_DATE(:3,'YYYY-MM-DD')
-               ORDER BY att_date""",
-            [staff_id, month_start, month_end]
-        )
+               WHERE att_date>=TO_DATE(:1,'YYYY-MM-DD') AND att_date<=TO_DATE(:2,'YYYY-MM-DD'){where_staff}
+               ORDER BY att_date""", params)
     except Exception:
         # Fallback if morning_in_time/morning_out_time columns don't exist yet
         await cursor.execute(
-            """SELECT TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
+            f"""SELECT staff_id, TO_CHAR(att_date,'YYYY-MM-DD') as d, is_present, in_time, out_time,
                       hours_worked, NVL(half_day,0) as half_day, NVL(morning_duty,0) as morning_duty,
                       id
                FROM attendance
-               WHERE staff_id=:1 AND att_date>=TO_DATE(:2,'YYYY-MM-DD') AND att_date<=TO_DATE(:3,'YYYY-MM-DD')
-               ORDER BY att_date""",
-            [staff_id, month_start, month_end]
-        )
-    att_rows = await cursor.fetchall()
-    att_cols = [d[0].lower() for d in cursor.description]
-    attendance_by_day = {r[0]: dict(zip(att_cols, r)) for r in att_rows}
+               WHERE att_date>=TO_DATE(:1,'YYYY-MM-DD') AND att_date<=TO_DATE(:2,'YYYY-MM-DD'){where_staff}
+               ORDER BY att_date""", params)
+    cols = [d[0].lower() for d in cursor.description]
+    att = {}
+    for r in await cursor.fetchall():
+        rec = dict(zip(cols, r))
+        sid = rec.pop('staff_id')
+        att.setdefault(sid, {})[rec['d']] = rec
 
-    # Global business-closure days this month (e.g. Diwali shutdown) — these
-    # are excluded from absence deduction for every staff member, same as
-    # this one, regardless of their individual attendance rows.
+    # Global business-closure days (e.g. Diwali shutdown): no deduction for anyone.
     await cursor.execute(
         """SELECT TO_CHAR(off_date,'YYYY-MM-DD') as d FROM day_off_dates
            WHERE off_date>=TO_DATE(:1,'YYYY-MM-DD') AND off_date<=TO_DATE(:2,'YYYY-MM-DD')""",
-        [month_start, month_end]
-    )
+        [month_start, month_end])
     day_off_set = {r[0] for r in await cursor.fetchall()}
 
-    # Services done each day this month by this staff
+    where_staff = " AND ei.staff_id=:3" if staff_id is not None else " AND ei.staff_id IS NOT NULL"
     await cursor.execute(
-        """SELECT TO_CHAR(de.entry_date,'YYYY-MM-DD') as d, de.client_name, ei.service_name,
+        f"""SELECT ei.staff_id, TO_CHAR(de.entry_date,'YYYY-MM-DD') as d, de.client_name, ei.service_name,
                   ei.price, ei.qty, ei.line_total, de.inv_no, de.id as entry_id
            FROM entry_items ei
            JOIN daily_entries de ON de.id=ei.entry_id
-           WHERE ei.staff_id=:1
-             AND de.entry_date>=TO_DATE(:2,'YYYY-MM-DD') AND de.entry_date<=TO_DATE(:3,'YYYY-MM-DD')
-           ORDER BY de.entry_date, de.id""",
-        [staff_id, month_start, month_end]
-    )
-    svc_rows = await cursor.fetchall()
-    svc_cols = [d[0].lower() for d in cursor.description]
+           WHERE de.entry_date>=TO_DATE(:1,'YYYY-MM-DD') AND de.entry_date<=TO_DATE(:2,'YYYY-MM-DD'){where_staff}
+           ORDER BY de.entry_date, de.id""", params)
+    cols = [d[0].lower() for d in cursor.description]
+    svcs = {}
+    for r in await cursor.fetchall():
+        rec = dict(zip(cols, r))
+        svcs.setdefault(rec.pop('staff_id'), []).append(rec)
+    return att, svcs, day_off_set
+
+
+def _month_salary(staff_info, yr, mo, days_in_month, attendance_by_day, svc_rows, day_off_set):
+    """The month detail's day list and salary summary (pure calculation).
+    Days not reached yet in the current month (India date) are not counted
+    as absent; past months are counted in full, as before."""
     services_by_day = {}
     monthly_revenue = 0.0
-    for r in svc_rows:
-        rec = dict(zip(svc_cols, r))
-        d = rec['d']
-        services_by_day.setdefault(d, []).append(rec)
+    for rec in svc_rows:
+        services_by_day.setdefault(rec['d'], []).append(rec)
         monthly_revenue += float(rec['line_total'] or 0)
 
-    # Build full day list
+    today = today_ist()
+    if (yr, mo) < (today.year, today.month):
+        counted_days = days_in_month
+    elif (yr, mo) == (today.year, today.month):
+        counted_days = today.day
+    else:
+        counted_days = 0
+
     days = []
-    present_count = 0
-    half_day_count = 0
-    morning_duty_count = 0
-    total_late_deduction = 0
-    total_overtime_addition = 0
-    late_days_count = 0
-    overtime_days_count = 0
+    present_count = half_day_count = morning_duty_count = 0
+    total_late_deduction = total_overtime_addition = 0
+    late_days_count = overtime_days_count = 0
+    full_absent_days = 0
     for day in range(1, days_in_month + 1):
         d_str = f"{yr}-{mo:02d}-{day:02d}"
         att = attendance_by_day.get(d_str)
@@ -477,7 +693,10 @@ async def staff_month_detail(
             half_day_count += 1
         if is_morning:
             morning_duty_count += 1
-        day_revenue = sum(float(s['line_total'] or 0) for s in svcs)
+        # Absent = a counted day she wasn't present that isn't a closed day.
+        if day <= counted_days and not is_present and d_str not in day_off_set:
+            full_absent_days += 1
+        day_revenue = sum(float(x['line_total'] or 0) for x in svcs)
 
         day_ded, day_add, day_forced = _compute_day_timing(
             att.get('in_time') if att else None, att.get('out_time') if att else None
@@ -504,30 +723,22 @@ async def staff_month_detail(
             "late_deduction": day_ded,
             "overtime_addition": day_add,
             "timing_status": day_forced,  # None / 'half_day' / 'absent'
+            # S12: punched in but no out time (warning only, pay unchanged)
+            "out_missing": bool(att and att.get('in_time') and not att.get('out_time')),
             "services": svcs,
             "day_revenue": day_revenue,
         })
 
-    # Salary calculation — SAME formula as frontend
-    # Policy: the first 2 absent-day-equivalents each month are paid
-    # holidays (no deduction). Two half-days combine into one full
-    # absent-day-equivalent (e.g. half + half = 1 day). Only the
-    # equivalent days beyond the free allowance are deducted, at the
-    # per-day rate.
-    FREE_HOLIDAYS_PER_MONTH = 2
     per_day = (staff_info['base_salary'] or 0) / days_in_month if days_in_month else 0
     dp = present_count
     if dp >= half_day_count:
         effective_days = dp - (half_day_count * 0.5)
     else:
         effective_days = dp + (half_day_count * 0.5)
-    # Day-off dates not already counted present are excluded from the
-    # absent count entirely — a business closure day costs nobody anything.
     day_off_count = sum(
         1 for d in day_off_set
         if not (attendance_by_day.get(d) or {}).get('is_present')
     )
-    full_absent_days = max(0, days_in_month - dp - day_off_count)
     absent_equivalent_days = full_absent_days + (half_day_count * 0.5)
     chargeable_absent_days = max(0, absent_equivalent_days - FREE_HOLIDAYS_PER_MONTH)
     absence_deduction = chargeable_absent_days * per_day
@@ -548,34 +759,95 @@ async def staff_month_detail(
         timing_parts.append(f"{overtime_days_count} overtime (+₹{total_overtime_addition})")
     timing_breakdown = " · ".join(timing_parts) if timing_parts else "No late arrivals or overtime this month"
 
+    summary = {
+        "present_days": present_count,
+        "half_day_count": half_day_count,
+        "morning_duty_count": morning_duty_count,
+        "effective_days": effective_days,
+        "per_day_salary": round(per_day),
+        "counted_days": counted_days,
+        "full_absent_days": full_absent_days,
+        "day_off_count": day_off_count,
+        "absent_equivalent_days": absent_equivalent_days,
+        "free_holidays": FREE_HOLIDAYS_PER_MONTH,
+        "chargeable_absent_days": chargeable_absent_days,
+        "absence_deduction": round(absence_deduction),
+        "base_earned": base_earned,
+        "services_count": len(svc_rows),
+        "monthly_revenue": monthly_revenue,
+        "commission_pct": comm_pct,
+        "commission_amt": commission,
+        "morning_duty_pay": morning_pay,
+        "late_deduction_total": total_late_deduction,
+        "overtime_addition_total": total_overtime_addition,
+        "timing_net": timing_net,
+        "timing_breakdown": timing_breakdown,
+        "total_salary": total_salary,
+    }
+    return days, summary
+
+
+@staff_router.get("/salary-month")
+async def staff_salary_month(
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to current month"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """The Salary table in ONE request: every active staff member's month
+    summary (same numbers as her staff card) plus what was paid for that
+    month only."""
+    cursor = db.cursor()
+    month, yr, mo, dim, m_start, m_end = _month_bounds(month)
+    await cursor.execute(
+        """SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission')
+           FROM staff WHERE is_active=1 ORDER BY name""")
+    staff_rows = await cursor.fetchall()
+    att, svcs, day_off_set = await _load_month_data(cursor, m_start, m_end)
+    await cursor.execute(
+        """SELECT staff_id, NVL(SUM(total_paid),0), COUNT(*) FROM salary_payments
+           WHERE pay_month=:1 GROUP BY staff_id""", [month])
+    paid = {r[0]: (float(r[1] or 0), int(r[2])) for r in await cursor.fetchall()}
+    hist = await _pay_histories(cursor)
+    out = []
+    for sid, name, role, base, dev, stype in staff_rows:
+        info = _pay_values_for_month({"id": sid, "name": name, "role": role, "base_salary": base or 0,
+                                      "device_user_id": dev, "salary_type": stype}, hist.get(sid), month)
+        _days, summary = _month_salary(info, yr, mo, dim, att.get(sid, {}), svcs.get(sid, []), day_off_set)
+        p_amt, p_n = paid.get(sid, (0.0, 0))
+        out.append({"staff": info, "month": month, "days_in_month": dim, "summary": summary,
+                    "paid_this_month": p_amt, "payments_this_month": p_n,
+                    "balance": max(0, summary["total_salary"] - p_amt)})
+    return out
+
+
+@staff_router.get("/{staff_id}/month-detail")
+async def staff_month_detail(
+    staff_id: int,
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to current month"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    cursor = db.cursor()
+    month, yr, mo, days_in_month, month_start, month_end = _month_bounds(month)
+    await cursor.execute(
+        "SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission') FROM staff WHERE id=:1",
+        [staff_id]
+    )
+    srow = await cursor.fetchone()
+    if not srow:
+        raise HTTPException(status_code=404, detail="Staff not found")
+    staff_info = {"id": srow[0], "name": srow[1], "role": srow[2], "base_salary": srow[3] or 0,
+                  "device_user_id": srow[4], "salary_type": srow[5]}
+    staff_info = _pay_values_for_month(staff_info, (await _pay_histories(cursor, staff_id)).get(staff_id), month)
+    att, svcs, day_off_set = await _load_month_data(cursor, month_start, month_end, staff_id)
+    days, summary = _month_salary(staff_info, yr, mo, days_in_month,
+                                  att.get(staff_id, {}), svcs.get(staff_id, []), day_off_set)
     return {
         "staff": staff_info,
         "month": month,
         "days_in_month": days_in_month,
         "days": days,
-        "summary": {
-            "present_days": present_count,
-            "half_day_count": half_day_count,
-            "morning_duty_count": morning_duty_count,
-            "effective_days": effective_days,
-            "per_day_salary": round(per_day),
-            "full_absent_days": full_absent_days,
-            "day_off_count": day_off_count,
-            "absent_equivalent_days": absent_equivalent_days,
-            "free_holidays": FREE_HOLIDAYS_PER_MONTH,
-            "chargeable_absent_days": chargeable_absent_days,
-            "absence_deduction": round(absence_deduction),
-            "base_earned": base_earned,
-            "monthly_revenue": monthly_revenue,
-            "commission_pct": comm_pct,
-            "commission_amt": commission,
-            "morning_duty_pay": morning_pay,
-            "late_deduction_total": total_late_deduction,
-            "overtime_addition_total": total_overtime_addition,
-            "timing_net": timing_net,
-            "timing_breakdown": timing_breakdown,
-            "total_salary": total_salary,
-        }
+        "summary": summary,
     }
 
 
@@ -623,11 +895,44 @@ async def update_staff_by_id(
     if not fields:
         return {"error": "No valid fields"}
     values.append(staff_id)
-    await cursor.execute(
-        f"UPDATE staff SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
-        values
-    )
-    await db.commit()
+    import json
+    try:
+        await cursor.execute(
+            "SELECT NVL(base_salary,0), NVL(salary_type,'commission') FROM staff WHERE id=:1 FOR UPDATE", [staff_id])
+        prev = await cursor.fetchone()
+        if not prev:
+            raise HTTPException(status_code=404, detail="Staff not found")
+        new_base = float(data['base_salary'] or 0) if 'base_salary' in data else float(prev[0])
+        new_type = (data.get('salary_type') or 'commission') if 'salary_type' in data else prev[1]
+        if prev and (new_base != float(prev[0]) or new_type != prev[1]):
+            # K2: months before this one keep the old values.
+            t = today_ist()
+            until = f"{t.year - 1}-12" if t.month == 1 else f"{t.year}-{t.month - 1:02d}"
+            hist = (await _pay_histories(cursor, staff_id)).get(staff_id, [])
+            # A 2nd change in the same month doesn't touch earlier months.
+            if not any(e["until"] >= until for e in hist):
+                hist.append({"until": until, "base_salary": float(prev[0]), "salary_type": prev[1]})
+                while len(json.dumps(hist)) > 1900:   # config_value is 2000 characters
+                    hist.pop(0)
+                await cursor.execute(
+                    """MERGE /*+ DISABLE_PARALLEL_DML */ INTO system_config t
+                       USING (SELECT :k AS config_key FROM dual) s
+                       ON (t.config_key = s.config_key)
+                       WHEN MATCHED THEN UPDATE SET config_value = :v, updated_by = :u, updated_at = SYSTIMESTAMP
+                       WHEN NOT MATCHED THEN INSERT (config_key, config_value, updated_by, updated_at)
+                                             VALUES (:k, :v, :u, SYSTIMESTAMP)""",
+                    {"k": f"{PAY_HISTORY_KEY}{staff_id}", "v": json.dumps(hist), "u": int(current_user["id"])})
+        await cursor.execute(
+            f"UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
+            values
+        )
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Staff {staff_id} update failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the staff details. Nothing was changed. Please try again.")
     return {"updated": staff_id}
 
 @staff_router.delete("/{staff_id}")
@@ -636,16 +941,15 @@ async def delete_staff_by_id(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Owner rule: deleting a staff member only hides her (is_active=0) and
+    stops her login. Her attendance, salary payments, past bills and
+    appointments stay exactly as they are."""
     cursor = db.cursor()
-    await cursor.execute("UPDATE appointments SET staff_id=NULL WHERE staff_id=:1", [staff_id])
-    await cursor.execute("UPDATE entry_items SET staff_id=NULL WHERE staff_id=:1", [staff_id])
-    await cursor.execute("DELETE FROM attendance WHERE staff_id=:1", [staff_id])
-    await cursor.execute("DELETE FROM salary_payments WHERE staff_id=:1", [staff_id])
     await cursor.execute("SELECT user_id FROM staff WHERE id=:1", [staff_id])
     row = await cursor.fetchone()
-    await cursor.execute("UPDATE staff SET is_active=0 WHERE id=:1", [staff_id])
+    await cursor.execute("UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET is_active=0, updated_at=SYSTIMESTAMP WHERE id=:1", [staff_id])
     if row and row[0]:
-        await cursor.execute("UPDATE users SET is_active=0 WHERE id=:1", [row[0]])
+        await cursor.execute("UPDATE /*+ DISABLE_PARALLEL_DML */ users SET is_active=0 WHERE id=:1", [row[0]])
     await db.commit()
     return {"deleted": staff_id}
 
@@ -697,13 +1001,22 @@ async def upsert_attendance(
 
     # Check existing
     await cursor.execute(
-        "SELECT id, is_present FROM attendance WHERE staff_id=:1 AND att_date=TO_DATE(:2,'YYYY-MM-DD')",
+        """SELECT id, is_present, NVL(half_day,0), NVL(morning_duty,0) FROM attendance
+           WHERE staff_id=:1 AND att_date=TO_DATE(:2,'YYYY-MM-DD')""",
         [data.staff_id, ad]
     )
     existing = await cursor.fetchone()
     is_present = 1 if data.is_present else 0
-    morning = 1 if getattr(data, 'morning_duty', False) else 0
-    half = 1 if getattr(data, 'half_day', False) else 0
+    # Not sent (a time-only save) = keep what the day already has, so a time
+    # correction no longer drops the morning-duty mark (Rs.150) or Half Day.
+    if data.morning_duty is None:
+        morning = 1 if (existing and existing[3]) else 0
+    else:
+        morning = 1 if data.morning_duty else 0
+    if data.half_day is None:
+        half = 1 if (existing and existing[2]) else 0
+    else:
+        half = 1 if data.half_day else 0
 
     # Auto late-arrival/overtime schedule — whenever punch times are present,
     # they decide Half Day / Absent for the day (overriding whatever was
@@ -1027,7 +1340,7 @@ async def _reverse_beauty_points(cursor, client_id, inv_no):
         return
     try:
         await cursor.execute(
-            """DELETE FROM beauty_points_log
+            """DELETE /*+ DISABLE_PARALLEL_DML */ FROM beauty_points_log
                WHERE notes=:1
                  AND membership_id IN (SELECT id FROM memberships WHERE client_id=:2)""",
             ['Service: ' + str(inv_no), client_id]
@@ -1045,11 +1358,72 @@ async def _reverse_beauty_points(cursor, client_id, inv_no):
         sync_row = await cursor.fetchone()
         if sync_row:
             await cursor.execute(
-                "UPDATE memberships SET beauty_points=:1, lifetime_points=:2 WHERE id=:3",
+                "UPDATE /*+ DISABLE_PARALLEL_DML */ memberships SET beauty_points=:1, lifetime_points=:2 WHERE id=:3",
                 [max(0, int(sync_row[1] or 0)), int(sync_row[2] or 0), sync_row[0]]
             )
     except Exception:
         pass  # non-member or table not ready — don't fail the delete over this
+
+
+# ── Bridal money helpers (Part 3B) ─────────────────────────
+# A bridal payment = the booking's paid figure + its Daily Entry bill
+# (BR-ADV / BR-DUE / BR-ADJ) + its payment-history row, all written in the
+# caller's ONE transaction. Bridal payments earn no beauty points (owner),
+# and each one adds to the client's total spent. The payment row's notes
+# carry SPENT_MARK + the bill's inv_no, so deleting the booking takes off
+# exactly what was added (older payments never added anything).
+SPENT_MARK = "[in total spent]"
+
+
+async def _bridal_client(cursor, client_name, phone, source='Bridal'):
+    """Client for a bridal (or appointment-advance) bill: matched on the last
+    10 phone digits, else created (source 'Bridal' / 'Appointment')."""
+    if phone:
+        await cursor.execute(
+            """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
+                                             SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
+            [phone]
+        )
+        row = await cursor.fetchone()
+        if row:
+            return row[0]
+    await cursor.execute(
+        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO clients (name,phone,source,client_type,visit_count,total_spent)
+           VALUES (:1,:2,:3,'New',0,0) RETURNING id INTO :4""",
+        [client_name, phone, source, cursor.var(oracledb.NUMBER)]
+    )
+    return int(cursor.bindvars[-1].getvalue()[0])
+
+
+async def _bridal_bill(cursor, inv_no, cl_id, client_label, phone, entry_date, visit_type,
+                       services, amount, pay_method, remarks, user_id):
+    """The Daily Entry bill for a bridal payment, plus the client's total spent."""
+    await cursor.execute(
+        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO daily_entries
+           (inv_no,client_id,client_name,phone,entry_date,visit_type,
+            services,gross_total,discount,net_total,pay_method,remarks,created_by)
+           VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7,:8,0,:9,:10,:11,:12)""",
+        [inv_no, cl_id, client_label, phone, entry_date, visit_type,
+         services, amount, amount, pay_method, remarks, user_id]
+    )
+    if cl_id and amount:
+        await cursor.execute(
+            """UPDATE /*+ DISABLE_PARALLEL_DML */ clients
+               SET total_spent = GREATEST(0, NVL(total_spent,0) + :1), updated_at = SYSTIMESTAMP
+               WHERE id = :2""",
+            [amount, cl_id]
+        )
+
+
+async def _bridal_payment_row(cursor, booking_id, payment_type, amount, pay_method,
+                              payment_date, notes, inv_no, user_id):
+    await cursor.execute(
+        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_payments
+               (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
+           VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7)""",
+        [booking_id, payment_type, amount, pay_method, payment_date,
+         f"{notes} · {inv_no} {SPENT_MARK}", user_id]
+    )
 
 
 async def _get_bridal(booking_id: int, cursor) -> dict:
@@ -1132,6 +1506,96 @@ async def _get_bridal(booking_id: int, cursor) -> dict:
     return booking
 
 
+async def _get_bridal_many(booking_ids: list, cursor) -> list:
+    """Same result as [await _get_bridal(i, cursor) for i in booking_ids],
+    in the same order, but with one query per table (bookings, functions
+    incl. add-ons, payments) for all ids instead of 3 queries per booking.
+    Uses exactly _get_bridal's queries and fallbacks, just with IN (...)."""
+    if not booking_ids:
+        return []
+    chunks = [booking_ids[i:i + 500] for i in range(0, len(booking_ids), 500)]  # Oracle: max 1000 per IN
+
+    async def run(variants, prefix=""):
+        """Run the first query variant that works (like _get_bridal's
+        try/except chain), over every chunk; return (cols, rows)."""
+        for n, sql in enumerate(variants):
+            try:
+                cols, rows = None, []
+                for chunk in chunks:
+                    binds = ",".join(f":{i + 1}" for i in range(len(chunk)))
+                    await cursor.execute(sql.replace("{IDS}", binds), chunk)
+                    rows += await cursor.fetchall()
+                    cols = [d[0].lower() for d in cursor.description]
+                return cols, rows
+            except oracledb.DatabaseError:
+                if n == len(variants) - 1:
+                    raise
+
+    b_cols, b_rows = await run([
+        """SELECT id, job_no, booking_type, client_name, phone, booking_date, wedding_date,
+                  venue, travel_address, reference, package_name, pkg_amount, transport, discount,
+                  advance_paid, balance_due, status, wa_sent, created_at, notes
+           FROM bridal_bookings WHERE id IN ({IDS})""",
+        """SELECT id, job_no, booking_type, client_name, phone, booking_date, wedding_date,
+                  venue, reference, package_name, pkg_amount, transport, discount,
+                  advance_paid, balance_due, status, wa_sent, created_at, notes
+           FROM bridal_bookings WHERE id IN ({IDS})""",
+        """SELECT id, job_no, booking_type, client_name, phone, wedding_date, venue,
+                  reference, package_name, pkg_amount, transport, discount, advance_paid,
+                  balance_due, status, wa_sent, created_at, notes
+           FROM bridal_bookings WHERE id IN ({IDS})""",
+    ])
+    bookings = {}
+    for r in b_rows:
+        b = dict(zip(b_cols, r))
+        b.setdefault("booking_date", None)
+        b.setdefault("travel_address", None)
+        b["functions"] = []
+        b["payments"] = []
+        bookings[b["id"]] = b
+
+    f_cols, f_rows = await run([
+        """SELECT booking_id AS bk__id, id, function_name, fn_date, fn_time, person_count, person_name,
+                  pkg_detail, artist_name, addon_item, addon_amount
+           FROM bridal_functions WHERE booking_id IN ({IDS}) ORDER BY booking_id, id""",
+        """SELECT booking_id AS bk__id, id, function_name, fn_date, fn_time, person_count, person_name,
+                  pkg_detail, artist_name
+           FROM bridal_functions WHERE booking_id IN ({IDS}) ORDER BY booking_id, id""",
+        """SELECT booking_id AS bk__id, id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_name
+           FROM bridal_functions WHERE booking_id IN ({IDS}) ORDER BY booking_id, id""",
+    ])
+    for r in f_rows:
+        f = dict(zip(f_cols, r))
+        bid = f.pop("bk__id")
+        f.setdefault("person_name", None)
+        if bid in bookings:
+            bookings[bid]["functions"].append(f)
+
+    try:
+        p_cols, p_rows = await run([
+            """SELECT booking_id AS bk__id, id, payment_type, amount, pay_method,
+                      TO_CHAR(payment_date,'YYYY-MM-DD') as payment_date, notes
+               FROM bridal_payments WHERE booking_id IN ({IDS}) ORDER BY booking_id, payment_date, id""",
+        ])
+        for r in p_rows:
+            p = dict(zip(p_cols, r))
+            bid = p.pop("bk__id")
+            if bid in bookings:
+                bookings[bid]["payments"].append(p)
+    except Exception:
+        pass  # bridal_payments table not migrated yet — degrade gracefully
+
+    result = []
+    for bid in booking_ids:
+        b = bookings.get(bid)
+        if b is None:
+            # deleted between the id list and this load: _get_bridal raised 404
+            raise HTTPException(404, "Bridal booking not found")
+        b["pdf_token"] = _bridal_pdf_token(bid)
+        result.append(b)
+    return result
+
+
 async def _recalc_bridal_balance(cursor, booking_id: int) -> float:
     """Recompute and persist a booking's balance_due from its current
     pkg_amount/transport/discount/advance_paid plus the live sum of its
@@ -1180,6 +1644,7 @@ async def _build_bridal_date_digest(fn_date_str: str, cursor) -> dict:
            FROM bridal_functions bf
            JOIN bridal_bookings bb ON bb.id = bf.booking_id
            WHERE bf.fn_date = TO_DATE(:1,'YYYY-MM-DD')
+             AND NVL(bb.status,'Active') <> 'Cancelled'
            ORDER BY bb.id, bf.id""",
         [fn_date_str]
     )
@@ -1437,7 +1902,7 @@ async def list_bridal(
     sql += " ORDER BY created_at DESC"
     await cursor.execute(sql, params)
     ids = [r[0] for r in await cursor.fetchall()]
-    return [await _get_bridal(bid, cursor) for bid in ids]
+    return await _get_bridal_many(ids, cursor)
 
 
 @bridal_router.post("", response_model=BridalOut, status_code=201)
@@ -1454,143 +1919,108 @@ async def create_bridal(
     addon_total = sum(float(fn.addon_amount or 0) for fn in data.functions)
     balance = max(0, data.pkg_amount + data.transport + addon_total - data.discount - data.advance_paid)
     wd = str(data.wedding_date) if data.wedding_date else None
-    bd = str(data.booking_date) if data.booking_date else date.today().strftime('%Y-%m-%d')
+    bd = str(data.booking_date) if data.booking_date else today_ist().strftime('%Y-%m-%d')
 
+    # Booking, functions, the advance bill (BR-ADV), the client's total spent
+    # and the payment-history row are saved in ONE transaction: if any part
+    # fails nothing is saved and the screen gets an error.
     try:
-        await cursor.execute(
-            """INSERT INTO bridal_bookings
-               (job_no, booking_type, client_name, phone, booking_date, wedding_date, venue,
-                travel_address, reference, package_name, pkg_amount, transport, discount, advance_paid,
-                balance_due, notes, created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),TO_DATE(:6,'YYYY-MM-DD'),:7,:8,:9,:10,
-                       :11,:12,:13,:14,:15,:16,:17)
-               RETURNING id INTO :18""",
-            [job_no, data.booking_type, data.client_name, data.phone, bd, wd,
-             data.venue, data.travel_address, data.reference, data.package_name,
-             data.pkg_amount, data.transport, data.discount, data.advance_paid,
-             balance, data.notes, int(current_user["id"]),
-             cursor.var(oracledb.NUMBER)]
-        )
-    except oracledb.DatabaseError:
-        # booking_date column not migrated yet on this DB — fall back gracefully
-        await cursor.execute(
-            """INSERT INTO bridal_bookings
-               (job_no, booking_type, client_name, phone, wedding_date, venue, reference,
-                package_name, pkg_amount, transport, discount, advance_paid, balance_due,
-                notes, created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7,:8,:9,:10,:11,:12,:13,:14,:15)
-               RETURNING id INTO :16""",
-            [job_no, data.booking_type, data.client_name, data.phone, wd,
-             data.venue, data.reference, data.package_name,
-             data.pkg_amount, data.transport, data.discount, data.advance_paid,
-             balance, data.notes, int(current_user["id"]),
-             cursor.var(oracledb.NUMBER)]
-        )
-    new_id = int(cursor.bindvars[-1].getvalue()[0])
-
-    for fn in data.functions:
-        fnd = str(fn.fn_date) if fn.fn_date else None
         try:
             await cursor.execute(
-                """INSERT INTO bridal_functions
-                   (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                    pkg_detail, artist_id, artist_name, addon_item, addon_amount)
-                   VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
-                [new_id, fn.function_name, fnd, fn.fn_time or None,
-                 fn.person_count or None, fn.person_name or None, fn.pkg_detail or None,
-                 fn.artist_id, fn.artist_name or None, fn.addon_item or None, fn.addon_amount or 0]
+                """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_bookings
+                   (job_no, booking_type, client_name, phone, booking_date, wedding_date, venue,
+                    travel_address, reference, package_name, pkg_amount, transport, discount, advance_paid,
+                    balance_due, notes, created_by)
+                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),TO_DATE(:6,'YYYY-MM-DD'),:7,:8,:9,:10,
+                           :11,:12,:13,:14,:15,:16,:17)
+                   RETURNING id INTO :18""",
+                [job_no, data.booking_type, data.client_name, data.phone, bd, wd,
+                 data.venue, data.travel_address, data.reference, data.package_name,
+                 data.pkg_amount, data.transport, data.discount, data.advance_paid,
+                 balance, data.notes, int(current_user["id"]),
+                 cursor.var(oracledb.NUMBER)]
             )
         except oracledb.DatabaseError:
+            # booking_date column not migrated yet on this DB — fall back gracefully
+            await cursor.execute(
+                """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_bookings
+                   (job_no, booking_type, client_name, phone, wedding_date, venue, reference,
+                    package_name, pkg_amount, transport, discount, advance_paid, balance_due,
+                    notes, created_by)
+                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7,:8,:9,:10,:11,:12,:13,:14,:15)
+                   RETURNING id INTO :16""",
+                [job_no, data.booking_type, data.client_name, data.phone, wd,
+                 data.venue, data.reference, data.package_name,
+                 data.pkg_amount, data.transport, data.discount, data.advance_paid,
+                 balance, data.notes, int(current_user["id"]),
+                 cursor.var(oracledb.NUMBER)]
+            )
+        new_id = int(cursor.bindvars[-1].getvalue()[0])
+
+        for fn in data.functions:
+            fnd = str(fn.fn_date) if fn.fn_date else None
             try:
-                # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
                 await cursor.execute(
-                    """INSERT INTO bridal_functions
+                    """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
                        (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                        pkg_detail, artist_id, artist_name)
-                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                        pkg_detail, artist_id, artist_name, addon_item, addon_amount)
+                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
                     [new_id, fn.function_name, fnd, fn.fn_time or None,
                      fn.person_count or None, fn.person_name or None, fn.pkg_detail or None,
-                     fn.artist_id, fn.artist_name or None]
+                     fn.artist_id, fn.artist_name or None, fn.addon_item or None, fn.addon_amount or 0]
                 )
             except oracledb.DatabaseError:
-                # person_name column not migrated yet either — fall back further
-                await cursor.execute(
-                    """INSERT INTO bridal_functions
-                       (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
-                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
-                    [new_id, fn.function_name, fnd, fn.fn_time or None,
-                     fn.person_count or None, fn.pkg_detail or None,
-                     fn.artist_id, fn.artist_name or None]
-                )
+                try:
+                    # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
+                    await cursor.execute(
+                        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                           (booking_id, function_name, fn_date, fn_time, person_count, person_name,
+                            pkg_detail, artist_id, artist_name)
+                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                        [new_id, fn.function_name, fnd, fn.fn_time or None,
+                         fn.person_count or None, fn.person_name or None, fn.pkg_detail or None,
+                         fn.artist_id, fn.artist_name or None]
+                    )
+                except oracledb.DatabaseError:
+                    # person_name column not migrated yet either — fall back further
+                    await cursor.execute(
+                        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                           (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
+                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
+                        [new_id, fn.function_name, fnd, fn.fn_time or None,
+                         fn.person_count or None, fn.pkg_detail or None,
+                         fn.artist_id, fn.artist_name or None]
+                    )
 
-    await db.commit()
-
-    # Auto-create Daily Entry for advance payment if advance > 0
-    if data.advance_paid and float(data.advance_paid) > 0:
-        try:
-            from datetime import date as _date
-            import oracledb as _oracledb
-            # Use booking_date if provided, else today
+        # Advance paid at booking -> Daily Entry bill BR-ADV-<id>, dated the
+        # booking date (as before). No beauty points on bridal payments.
+        if data.advance_paid and float(data.advance_paid) > 0:
             booking_dt = data.booking_date
-            entry_date_str = booking_dt.strftime('%Y-%m-%d') if booking_dt else _date.today().strftime('%Y-%m-%d')
+            entry_date_str = booking_dt.strftime('%Y-%m-%d') if booking_dt else today_ist().strftime('%Y-%m-%d')
             btype = data.booking_type or 'Bride'
-            client_label = f"{data.client_name} (Bridal Advance - {btype})"
             adv_inv = f"BR-ADV-{new_id}"
             pay_m = data.advance_pay_method or 'Cash'
-
-            # Get or create client — match on last 10 digits so phone
-            # formatting differences don't fragment this into a duplicate client.
-            cl_id = None
-            if data.phone:
-                await cursor.execute(
-                    """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
-                                                     SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
-                    [data.phone]
-                )
-                cl_row = await cursor.fetchone()
-                if cl_row:
-                    cl_id = cl_row[0]
-            if not cl_id:
-                await cursor.execute(
-                    """INSERT INTO clients (name,phone,source,client_type,visit_count,total_spent)
-                       VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
-                    [data.client_name, data.phone, cursor.var(_oracledb.NUMBER)]
-                )
-                cl_id = int(cursor.bindvars[-1].getvalue()[0])
-
             adv_amount = float(data.advance_paid)
-            await cursor.execute(
-                """INSERT INTO daily_entries
-                   (inv_no,client_id,client_name,phone,entry_date,visit_type,
-                    services,gross_total,discount,net_total,pay_method,remarks,created_by)
-                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),'Bridal Advance',
-                           :6,:7,0,:8,:9,:10,:11)
-                   RETURNING id INTO :12""",
-                [adv_inv, cl_id, client_label, data.phone, entry_date_str,
-                 f"Bridal Advance - {btype} (Job: {new_id})",
-                 adv_amount, adv_amount, pay_m,
-                 f"Bridal advance for booking #{new_id}",
-                 int(current_user["id"]),
-                 cursor.var(_oracledb.NUMBER)]
-            )
-            await db.commit()
-            await _credit_beauty_points(cursor, cl_id, adv_inv, adv_amount)
-            await db.commit()
+            cl_id = await _bridal_client(cursor, data.client_name, data.phone)
+            await _bridal_bill(cursor, adv_inv, cl_id, f"{data.client_name} (Bridal Advance - {btype})", data.phone,
+                               entry_date_str, 'Bridal Advance', f"Bridal Advance - {btype} (Job: {new_id})",
+                               adv_amount, pay_m, f"Bridal advance for booking #{new_id}", int(current_user["id"]))
+            await _bridal_payment_row(cursor, new_id, 'Advance', adv_amount, pay_m, entry_date_str,
+                                      'Advance paid at booking', adv_inv, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Bridal booking save failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the booking. Nothing was saved. Please try again.")
 
-            # Log this as the booking's "Advance" payment so the invoice can
-            # show exactly when the advance was paid.
-            try:
-                await cursor.execute(
-                    """INSERT INTO bridal_payments
-                           (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
-                       VALUES (:1,'Advance',:2,:3,TO_DATE(:4,'YYYY-MM-DD'),'Advance paid at booking',:5)""",
-                    [new_id, adv_amount, pay_m, entry_date_str, int(current_user["id"])]
-                )
-                await db.commit()
-            except Exception:
-                pass  # bridal_payments table not migrated yet — degrade gracefully
-        except Exception as _e:
-            pass  # Don't fail bridal save if daily entry fails
+    # The booking is saved: an open inquiry with this phone becomes Converted
+    await cursor.execute("SELECT job_no FROM bridal_bookings WHERE id=:1", [new_id])
+    jrow = await cursor.fetchone()
+    converted = await inq_meta.auto_convert(db, data.phone, "Bridal", (jrow[0] if jrow else None) or f"#{new_id}",
+                                            int(current_user["id"]))
 
     # ── WhatsApp: auto-send booking confirmation ────────────────────────
     # One template per booking_type — never more than one of the three
@@ -1614,7 +2044,9 @@ async def create_bridal(
         except Exception as wa_err:
             logger.error(f"Bridal auto WhatsApp send failed (non-fatal): {wa_err}")
 
-    return await _get_bridal(new_id, cursor)
+    out = await _get_bridal(new_id, cursor)
+    out["inquiry_converted"] = converted
+    return out
 
 
 @bridal_router.get("/{booking_id}", response_model=BridalOut)
@@ -1832,237 +2264,198 @@ async def edit_bridal(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    # Fetch current values first so we can tell if the advance amount is
-    # being increased by this edit (vs. just re-saving the same number).
-    prev_booking_date = None
+    # The whole edit is ONE transaction (functions, booking, moved advance
+    # date, advance adjustment bill): if any part fails nothing is changed.
     try:
-        await cursor.execute(
-            "SELECT client_name, phone, advance_paid, booking_type, booking_date FROM bridal_bookings WHERE id=:1",
-            [booking_id]
-        )
-        prev_row = await cursor.fetchone()
-        if not prev_row:
-            raise HTTPException(404, "Bridal booking not found")
-        prev_client_name, prev_phone, prev_advance, prev_type, prev_booking_date = prev_row
-    except oracledb.DatabaseError:
-        # booking_date column not migrated yet on this DB — fall back gracefully
-        await cursor.execute(
-            "SELECT client_name, phone, advance_paid, booking_type FROM bridal_bookings WHERE id=:1",
-            [booking_id]
-        )
-        prev_row = await cursor.fetchone()
-        if not prev_row:
-            raise HTTPException(404, "Bridal booking not found")
-        prev_client_name, prev_phone, prev_advance, prev_type = prev_row
-    prev_advance = float(prev_advance or 0)
+        # Fetch current values first so we can tell if the advance amount is
+        # being changed by this edit (vs. just re-saving the same number).
+        prev_booking_date = None
+        try:
+            await cursor.execute(
+                "SELECT client_name, phone, advance_paid, booking_type, booking_date FROM bridal_bookings WHERE id=:1 FOR UPDATE",
+                [booking_id]
+            )
+            prev_row = await cursor.fetchone()
+            if not prev_row:
+                raise HTTPException(404, "Bridal booking not found")
+            prev_client_name, prev_phone, prev_advance, prev_type, prev_booking_date = prev_row
+        except oracledb.DatabaseError:
+            # booking_date column not migrated yet on this DB — fall back gracefully
+            await cursor.execute(
+                "SELECT client_name, phone, advance_paid, booking_type FROM bridal_bookings WHERE id=:1 FOR UPDATE",
+                [booking_id]
+            )
+            prev_row = await cursor.fetchone()
+            if not prev_row:
+                raise HTTPException(404, "Bridal booking not found")
+            prev_client_name, prev_phone, prev_advance, prev_type = prev_row
+        prev_advance = float(prev_advance or 0)
+        # Advance not sent by the screen -> keep the saved value (was taken as 0)
+        if data.get('advance_paid') in (None, ''):
+            data.pop('advance_paid', None)
 
-    allowed = ['client_name','phone','booking_date','wedding_date','venue','travel_address','reference',
-               'package_name','pkg_amount','transport','discount',
-               'advance_paid','status','notes']
+        allowed = ['client_name','phone','booking_date','wedding_date','venue','travel_address','reference',
+                   'package_name','pkg_amount','transport','discount',
+                   'advance_paid','status','notes']
 
-    def _build_fields(include_booking_date: bool):
-        fields, values = [], []
-        for k, v2 in data.items():
-            if k == 'booking_date' and not include_booking_date:
-                continue
-            if k in allowed:
-                if k in ('wedding_date', 'booking_date') and v2:
-                    fields.append(f"{k}=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
-                else:
-                    fields.append(f"{k}=:{len(values)+1}")
-                values.append(v2)
-        return fields, values
+        def _build_fields(include_booking_date: bool):
+            fields, values = [], []
+            for k, v2 in data.items():
+                if k == 'booking_date' and not include_booking_date:
+                    continue
+                if k in allowed:
+                    if k in ('wedding_date', 'booking_date') and v2:
+                        fields.append(f"{k}=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
+                    else:
+                        fields.append(f"{k}=:{len(values)+1}")
+                    values.append(v2)
+            return fields, values
 
-    fields, values = _build_fields(True)
-    if not fields and 'functions' not in data:
-        return {"error": "No valid fields"}
+        fields, values = _build_fields(True)
+        if not fields and 'functions' not in data:
+            return {"error": "No valid fields"}
 
-    # Replace the Function Schedule + Add-ons if a "functions" list was
-    # submitted — full edit support (previously only the top-level booking
-    # fields like name/amount/dates could be changed after creation, never
-    # the per-function schedule or add-ons).
-    if isinstance(data.get('functions'), list):
-        await cursor.execute("DELETE FROM bridal_functions WHERE booking_id=:1", [booking_id])
-        for fn in data['functions']:
-            fname = (fn.get('function_name') or '').strip()
-            if not fname:
-                continue
-            fnd = fn.get('fn_date') or None
-            try:
-                await cursor.execute(
-                    """INSERT INTO bridal_functions
-                       (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                        pkg_detail, artist_id, artist_name, addon_item, addon_amount)
-                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
-                    [booking_id, fname, fnd, fn.get('fn_time') or None,
-                     fn.get('person_count') or None, fn.get('person_name') or None,
-                     fn.get('pkg_detail') or None, fn.get('artist_id') or None,
-                     fn.get('artist_name') or None, fn.get('addon_item') or None,
-                     fn.get('addon_amount') or 0]
-                )
-            except oracledb.DatabaseError:
+        # Replace the Function Schedule + Add-ons if a "functions" list was
+        # submitted — full edit support.
+        if isinstance(data.get('functions'), list):
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_functions WHERE booking_id=:1", [booking_id])
+            for fn in data['functions']:
+                fname = (fn.get('function_name') or '').strip()
+                if not fname:
+                    continue
+                fnd = fn.get('fn_date') or None
                 try:
-                    # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
                     await cursor.execute(
-                        """INSERT INTO bridal_functions
+                        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
                            (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                            pkg_detail, artist_id, artist_name)
-                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                            pkg_detail, artist_id, artist_name, addon_item, addon_amount)
+                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
                         [booking_id, fname, fnd, fn.get('fn_time') or None,
                          fn.get('person_count') or None, fn.get('person_name') or None,
                          fn.get('pkg_detail') or None, fn.get('artist_id') or None,
-                         fn.get('artist_name') or None]
+                         fn.get('artist_name') or None, fn.get('addon_item') or None,
+                         fn.get('addon_amount') or 0]
                     )
                 except oracledb.DatabaseError:
-                    # person_name column not migrated yet either — fall back further
-                    await cursor.execute(
-                        """INSERT INTO bridal_functions
-                           (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
-                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
-                        [booking_id, fname, fnd, fn.get('fn_time') or None,
-                         fn.get('person_count') or None, fn.get('pkg_detail') or None,
-                         fn.get('artist_id') or None, fn.get('artist_name') or None]
-                    )
-        await db.commit()
+                    try:
+                        # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
+                        await cursor.execute(
+                            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                               (booking_id, function_name, fn_date, fn_time, person_count, person_name,
+                                pkg_detail, artist_id, artist_name)
+                               VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                            [booking_id, fname, fnd, fn.get('fn_time') or None,
+                             fn.get('person_count') or None, fn.get('person_name') or None,
+                             fn.get('pkg_detail') or None, fn.get('artist_id') or None,
+                             fn.get('artist_name') or None]
+                        )
+                    except oracledb.DatabaseError:
+                        # person_name column not migrated yet either — fall back further
+                        await cursor.execute(
+                            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                               (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
+                               VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
+                            [booking_id, fname, fnd, fn.get('fn_time') or None,
+                             fn.get('person_count') or None, fn.get('pkg_detail') or None,
+                             fn.get('artist_id') or None, fn.get('artist_name') or None]
+                        )
 
-    if not fields:
-        return {"updated": True}
+        if not fields:
+            await db.commit()
+            return {"updated": True}
 
-    # Recalculate balance_due — must include add-on amounts the same way
-    # create_bridal does, or every edit to a booking that has add-ons
-    # (even something unrelated like fixing a phone number) silently drops
-    # them from the balance.
-    pkg = data.get('pkg_amount', 0) or 0
-    tr = data.get('transport', 0) or 0
-    disc = data.get('discount', 0) or 0
-    adv = data.get('advance_paid', 0) or 0
-    addon_total = 0.0
-    try:
-        await cursor.execute(
-            "SELECT NVL(SUM(addon_amount),0) FROM bridal_functions WHERE booking_id=:1",
-            [booking_id]
-        )
-        addon_row = await cursor.fetchone()
-        addon_total = float(addon_row[0] or 0) if addon_row else 0.0
-    except oracledb.DatabaseError:
-        pass  # addon_amount column not migrated yet on this DB — treat as 0
-    balance = max(0, float(pkg) + float(tr) + addon_total - float(disc) - float(adv))
-    fields.append(f"balance_due=:{len(values)+1}")
-    values.append(balance)
-    fields.append(f"updated_at=SYSTIMESTAMP")
-    values.append(booking_id)
-    try:
-        await cursor.execute(
-            f"UPDATE bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
-            values
-        )
-    except oracledb.DatabaseError:
-        # booking_date column not migrated yet on this DB — retry without it
-        fields, values = _build_fields(False)
+        # Recalculate balance_due — must include add-on amounts the same way
+        # create_bridal does.
+        pkg = data.get('pkg_amount', 0) or 0
+        tr = data.get('transport', 0) or 0
+        disc = data.get('discount', 0) or 0
+        adv = data['advance_paid'] if 'advance_paid' in data else prev_advance
+        addon_total = 0.0
+        try:
+            await cursor.execute(
+                "SELECT NVL(SUM(addon_amount),0) FROM bridal_functions WHERE booking_id=:1",
+                [booking_id]
+            )
+            addon_row = await cursor.fetchone()
+            addon_total = float(addon_row[0] or 0) if addon_row else 0.0
+        except oracledb.DatabaseError:
+            pass  # addon_amount column not migrated yet on this DB — treat as 0
+        balance = max(0, float(pkg) + float(tr) + addon_total - float(disc) - float(adv))
         fields.append(f"balance_due=:{len(values)+1}")
         values.append(balance)
         fields.append(f"updated_at=SYSTIMESTAMP")
         values.append(booking_id)
-        await cursor.execute(
-            f"UPDATE bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
-            values
-        )
-    await db.commit()
-
-    # If the Booking Date itself was changed, move every advance Daily Entry
-    # tied to this booking — the original one from creation (inv_no
-    # "BR-ADV-{id}") AND any later "advance increased" adjustment entries
-    # (inv_no "BR-ADJ-*") both tag their services column with "(Job: {id})",
-    # so match on that instead of one specific inv_no pattern.
-    new_bkd = data.get('booking_date')
-    prev_bkd_str = str(prev_booking_date)[:10] if prev_booking_date else None
-    if new_bkd and new_bkd != prev_bkd_str:
         try:
             await cursor.execute(
-                """UPDATE daily_entries SET entry_date=TO_DATE(:1,'YYYY-MM-DD')
-                   WHERE visit_type='Bridal Advance' AND services LIKE :2""",
-                [new_bkd, f"%(Job: {booking_id})%"]
+                f"UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
+                values
             )
-            await db.commit()
-        except Exception:
-            pass  # No advance entry exists yet (e.g. booking had ₹0 advance) — nothing to move
-        try:
+        except oracledb.DatabaseError:
+            # booking_date column not migrated yet on this DB — retry without it
+            fields, values = _build_fields(False)
+            fields.append(f"balance_due=:{len(values)+1}")
+            values.append(balance)
+            fields.append(f"updated_at=SYSTIMESTAMP")
+            values.append(booking_id)
             await cursor.execute(
-                """UPDATE bridal_payments SET payment_date=TO_DATE(:1,'YYYY-MM-DD')
-                   WHERE booking_id=:2 AND payment_type='Advance'""",
+                f"UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
+                values
+            )
+
+        # Booking Date changed -> move the advance paid at booking (bill
+        # BR-ADV-<id> and its payment row) with it. Adjustment bills (BR-ADJ)
+        # keep their own date: they are dated the day the change was made.
+        new_bkd = data.get('booking_date')
+        prev_bkd_str = str(prev_booking_date)[:10] if prev_booking_date else None
+        if new_bkd and new_bkd != prev_bkd_str:
+            await cursor.execute(
+                """UPDATE /*+ DISABLE_PARALLEL_DML */ daily_entries SET entry_date=TO_DATE(:1,'YYYY-MM-DD')
+                   WHERE inv_no=:2""",
+                [new_bkd, f"BR-ADV-{booking_id}"]
+            )
+            await cursor.execute(
+                """UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_payments SET payment_date=TO_DATE(:1,'YYYY-MM-DD')
+                   WHERE booking_id=:2 AND payment_type='Advance'
+                     AND (notes LIKE 'Advance paid at booking%' OR notes='Backfilled from existing booking')""",
                 [new_bkd, booking_id]
             )
-            await db.commit()
-        except Exception:
-            pass  # bridal_payments table not migrated yet — degrade gracefully
 
-    # If this edit raised the advance amount, log the increase as revenue —
-    # same as when a booking is first created — so it actually shows up in
-    # Daily Entries/reports instead of silently vanishing. (A decrease is
-    # treated as a data correction, not a refund, so it isn't reversed here.)
-    # The adjustment entry is dated to this booking's Booking Date (the date
-    # the advance was actually paid), not today, and function/event dates
-    # are never touched by this.
-    new_advance = float(adv or 0)
-    if new_advance > prev_advance:
-        delta = new_advance - prev_advance
-        try:
+        # Advance raised or lowered in this edit -> an adjustment bill BR-ADJ
+        # for the difference (minus when lowered), dated today (India) so a
+        # closed month never changes, paid by the method the screen asked for.
+        new_advance = float(adv or 0)
+        if new_advance != prev_advance:
+            delta = new_advance - prev_advance
             client_name = data.get('client_name') or prev_client_name
             phone = data.get('phone', prev_phone)
-            entry_bkd = data.get('booking_date') or (str(prev_booking_date)[:10] if prev_booking_date else None)
-            entry_date_str = entry_bkd or date.today().strftime('%Y-%m-%d')
             btype = prev_type or 'Bride'
-
-            cl_id = None
-            if phone:
-                await cursor.execute(
-                    """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
-                                                     SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
-                    [phone]
-                )
-                cl_row = await cursor.fetchone()
-                if cl_row:
-                    cl_id = cl_row[0]
-            if not cl_id and client_name:
-                await cursor.execute(
-                    """INSERT INTO clients (name,phone,source,client_type,visit_count,total_spent)
-                       VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
-                    [client_name, phone, cursor.var(oracledb.NUMBER)]
-                )
-                cl_id = int(cursor.bindvars[-1].getvalue()[0])
-
+            pay_m = data.get('advance_pay_method') or 'Cash'
+            if delta < 0 and pay_m.startswith('Split'):
+                # A minus bill's split parts would be counted as money in.
+                raise HTTPException(400, "Choose one payment method for an advance that is lowered.")
+            entry_date_str = today_ist().strftime('%Y-%m-%d')
+            cl_id = await _bridal_client(cursor, client_name, phone)
             await cursor.execute("SELECT seq_inv.NEXTVAL FROM DUAL")
             inv_row = await cursor.fetchone()
             adv_inv = f"BR-ADJ-{inv_row[0]}"
-
-            await cursor.execute(
-                """INSERT INTO daily_entries
-                   (inv_no,client_id,client_name,phone,entry_date,visit_type,
-                    services,gross_total,discount,net_total,pay_method,remarks,created_by)
-                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),'Bridal Advance',
-                           :6,:7,0,:8,:9,:10,:11)""",
-                [adv_inv, cl_id, f"{client_name} (Bridal Advance - {btype})", phone, entry_date_str,
-                 f"Bridal Advance adjustment (Job: {booking_id})",
-                 delta, delta, 'Cash',
-                 f"Advance increased on edit for booking #{booking_id}",
-                 int(current_user["id"])]
-            )
-            await db.commit()
-            await _credit_beauty_points(cursor, cl_id, adv_inv, delta)
-            await db.commit()
-
-            try:
-                await cursor.execute(
-                    """INSERT INTO bridal_payments
-                           (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
-                       VALUES (:1,'Advance',:2,'Cash',TO_DATE(:3,'YYYY-MM-DD'),'Advance updated via booking edit',:4)""",
-                    [booking_id, delta, entry_date_str, int(current_user["id"])]
-                )
-                await db.commit()
-            except Exception:
-                pass  # bridal_payments table not migrated yet — degrade gracefully
-        except Exception:
-            pass  # Don't fail the booking edit if the revenue log fails
+            raised = delta > 0
+            await _bridal_bill(cursor, adv_inv, cl_id, f"{client_name} (Bridal Advance - {btype})", phone,
+                               entry_date_str, 'Bridal Advance', f"Bridal Advance adjustment (Job: {booking_id})",
+                               delta, pay_m,
+                               f"Advance {'increased' if raised else 'lowered'} on edit for booking #{booking_id}",
+                               int(current_user["id"]))
+            await _bridal_payment_row(cursor, booking_id, 'Advance' if raised else 'Advance Reduced', delta, pay_m,
+                                      entry_date_str,
+                                      'Advance updated via booking edit' if raised else 'Advance lowered via booking edit',
+                                      adv_inv, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Bridal edit of booking {booking_id} failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the changes. Nothing was changed. Please try again.")
 
     return {"updated": booking_id, "balance_due": balance}
 
@@ -2073,30 +2466,41 @@ async def delete_bridal(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
+    # ONE transaction: the booking's Daily Entry bills (advance BR-ADV, due
+    # payments BR-DUE and edit adjustments BR-ADJ), their effects (old points,
+    # the client's total spent), its payment-history rows, functions and the
+    # booking. If anything fails nothing is deleted.
     try:
-        # Clean up the Daily Entry row(s) this booking generated — the
-        # initial advance (inv_no 'BR-ADV-<id>') and any later due payments
-        # (matched by their exact remarks text) — since they're only linked
-        # by text, not a real foreign key, and would otherwise keep showing
-        # in Daily Entry / revenue reports / the client's Service History
-        # forever after the booking itself is gone.
+        await cursor.execute("SELECT id FROM bridal_bookings WHERE id=:1 FOR UPDATE", [booking_id])
+        if not await cursor.fetchone():
+            return {"deleted": booking_id}
+        # Bills are only linked by text: BR-ADV by inv_no, BR-ADV/BR-ADJ by
+        # "(Job: <id>)" in services, BR-DUE by its remarks.
         await cursor.execute(
-            """SELECT id, client_id, inv_no FROM daily_entries
-               WHERE inv_no=:1 OR remarks=:2""",
-            [f"BR-ADV-{booking_id}", f"Bridal due payment for booking #{booking_id}"]
+            """SELECT id, client_id, inv_no, net_total FROM daily_entries
+               WHERE inv_no=:1 OR remarks=:2
+                  OR (visit_type='Bridal Advance' AND services LIKE :3)""",
+            [f"BR-ADV-{booking_id}", f"Bridal due payment for booking #{booking_id}", f"%(Job: {booking_id})%"]
         )
         linked_entries = await cursor.fetchall()
-        for entry_id, client_id, inv_no in linked_entries:
-            await _reverse_beauty_points(cursor, client_id, inv_no)
-            await cursor.execute("DELETE FROM entry_items WHERE entry_id=:1", [entry_id])
-            await cursor.execute("DELETE FROM daily_entries WHERE id=:1", [entry_id])
-        await db.commit()
-
-        # Delete child records first
-        await cursor.execute("DELETE FROM bridal_functions WHERE booking_id=:1", [booking_id])
-        await db.commit()
-        # Then delete parent
-        await cursor.execute("DELETE FROM bridal_bookings WHERE id=:1", [booking_id])
+        # Payments saved since Part 3B added to total spent (marked); take
+        # exactly those amounts off again.
+        await cursor.execute("SELECT notes FROM bridal_payments WHERE booking_id=:1", [booking_id])
+        marked = " ".join(r[0] or "" for r in await cursor.fetchall())
+        for entry_id, client_id, inv_no, net in linked_entries:
+            await _reverse_beauty_points(cursor, client_id, inv_no)   # points from before Part 3B
+            if client_id and f"{inv_no} {SPENT_MARK}" in marked:
+                await cursor.execute(
+                    """UPDATE /*+ DISABLE_PARALLEL_DML */ clients
+                       SET total_spent = GREATEST(0, NVL(total_spent,0) - :1), updated_at = SYSTIMESTAMP
+                       WHERE id = :2""",
+                    [float(net or 0), client_id]
+                )
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM entry_items WHERE entry_id=:1", [entry_id])
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM daily_entries WHERE id=:1", [entry_id])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_payments WHERE booking_id=:1", [booking_id])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_functions WHERE booking_id=:1", [booking_id])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_bookings WHERE id=:1", [booking_id])
         await db.commit()
         return {"deleted": booking_id}
     except Exception as e:
@@ -2104,8 +2508,8 @@ async def delete_bridal(
             await db.rollback()
         except Exception:
             pass
-        from fastapi import HTTPException
-        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+        logger.error(f"Bridal delete of booking {booking_id} failed, nothing deleted: {e}")
+        raise HTTPException(status_code=500, detail="Could not delete the booking. Nothing was deleted. Please try again.")
 
 @bridal_router.patch("/{booking_id}/payment")
 async def record_advance_payment(
@@ -2122,91 +2526,63 @@ async def record_advance_payment(
     if amount <= 0:
         raise HTTPException(400, "Amount must be positive")
     cursor = db.cursor()
-    # Get current booking
-    await cursor.execute(
-        """SELECT advance_paid, balance_due, pkg_amount, transport, discount,
-                  client_name, phone, booking_type
-           FROM bridal_bookings WHERE id=:1""",
-        [booking_id]
-    )
-    row = await cursor.fetchone()
-    if not row:
-        raise HTTPException(404, "Booking not found")
-    (advance_paid, balance_due, pkg_amount, transport, discount,
-     client_name, phone, booking_type) = row
-    new_advance = float(advance_paid or 0) + amount
-    new_balance = max(0, float(balance_due or 0) - amount)
-    # Stays "Active" even once fully paid — being paid early must not make
-    # a booking vanish from the notification bell (which only shows Active
-    # bookings) days before its actual event. A separate daily job
-    # (run_bridal_auto_complete_job) marks it Completed once the event
-    # date itself has passed, regardless of payment status.
-    new_status = "Active"
-    await cursor.execute(
-        """UPDATE bridal_bookings
-           SET advance_paid=:1, balance_due=:2, status=:3, updated_at=SYSTIMESTAMP
-           WHERE id=:4""",
-        [new_advance, new_balance, new_status, booking_id]
-    )
-    await db.commit()
-
-    # Mirror into daily_entries so this due payment shows up in daily/monthly
-    # revenue reports, not just on the bridal booking itself.
+    # The booking's paid figure, its BR-DUE bill, the client's total spent and
+    # the payment-history row are saved in ONE transaction: if any part fails
+    # nothing is saved and the screen gets an error (a payment could
+    # previously raise the paid figure with no bill behind it).
     try:
-        edate = entry_date or date.today().strftime('%Y-%m-%d')
-        cl_id = None
-        if phone:
-            await cursor.execute(
-                """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
-                                                 SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
-                [phone]
-            )
-            cl_row = await cursor.fetchone()
-            if cl_row:
-                cl_id = cl_row[0]
-        if not cl_id:
-            await cursor.execute(
-                """INSERT INTO clients (name,phone,source,client_type,visit_count,total_spent)
-                   VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
-                [client_name, phone, cursor.var(oracledb.NUMBER)]
-            )
-            cl_id = int(cursor.bindvars[-1].getvalue()[0])
+        await cursor.execute(
+            """SELECT advance_paid, balance_due, pkg_amount, transport, discount,
+                      client_name, phone, booking_type
+               FROM bridal_bookings WHERE id=:1 FOR UPDATE""",
+            [booking_id]
+        )
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(404, "Booking not found")
+        (advance_paid, balance_due, pkg_amount, transport, discount,
+         client_name, phone, booking_type) = row
+        new_advance = float(advance_paid or 0) + amount
+        new_balance = max(0, float(balance_due or 0) - amount)
+        # Stays "Active" even once fully paid — being paid early must not make
+        # a booking vanish from the notification bell (which only shows Active
+        # bookings) days before its actual event. A separate daily job
+        # (run_bridal_auto_complete_job) marks it Completed once the event
+        # date itself has passed, regardless of payment status.
+        new_status = "Active"
+        await cursor.execute(
+            """UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_bookings
+               SET advance_paid=:1, balance_due=:2, status=:3, updated_at=SYSTIMESTAMP
+               WHERE id=:4""",
+            [new_advance, new_balance, new_status, booking_id]
+        )
+
+        # Mirror into daily_entries so this due payment shows up in daily/monthly
+        # revenue reports, not just on the bridal booking itself.
+        edate = entry_date or today_ist().strftime('%Y-%m-%d')
+        cl_id = await _bridal_client(cursor, client_name, phone)
         await cursor.execute("SELECT seq_inv.NEXTVAL FROM DUAL")
         seq_row = await cursor.fetchone()
         inv_no = f"BR-DUE-{seq_row[0]}"
-        await cursor.execute(
-            """INSERT INTO daily_entries
-               (inv_no,client_id,client_name,phone,entry_date,visit_type,
-                services,gross_total,discount,net_total,pay_method,remarks,created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),'Bridal Due Payment',
-                       :6,:7,0,:8,:9,:10,:11)""",
-            [inv_no, cl_id, f"{client_name} (Bridal Due - {booking_type or 'Bride'})", phone, edate,
-             f"Due payment for booking #{booking_id}", amount, amount, pay_method,
-             f"Bridal due payment for booking #{booking_id}",
-             int(current_user["id"])]
-        )
-        await db.commit()
-        await _credit_beauty_points(cursor, cl_id, inv_no, amount)
-        await db.commit()
-    except Exception:
-        pass  # Don't fail the payment record if the daily-entry mirror fails
+        await _bridal_bill(cursor, inv_no, cl_id, f"{client_name} (Bridal Due - {booking_type or 'Bride'})", phone,
+                           edate, 'Bridal Due Payment', f"Due payment for booking #{booking_id}",
+                           amount, pay_method, f"Bridal due payment for booking #{booking_id}",
+                           int(current_user["id"]))
 
-    # Log this payment on the booking's own payment history, so the invoice
-    # can show every payment date (advance + each due payment) separately.
-    try:
+        # The booking's own payment history, so the invoice can show every
+        # payment date (advance + each due payment) separately.
         pay_type = "Final Payment" if new_balance == 0 else "Due Payment"
-        await cursor.execute(
-            """INSERT INTO bridal_payments
-                   (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7)""",
-            [booking_id, pay_type, amount, pay_method,
-             entry_date or date.today().strftime('%Y-%m-%d'),
-             f"Balance after this payment: {new_balance}",
-             int(current_user["id"])]
-        )
+        await _bridal_payment_row(cursor, booking_id, pay_type, amount, pay_method, edate,
+                                  f"Balance after this payment: {new_balance}", inv_no,
+                                  int(current_user["id"]))
         await db.commit()
-    except Exception:
-        pass  # bridal_payments table not migrated yet — degrade gracefully
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Bridal payment for booking {booking_id} failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not record the payment. Nothing was saved. Please try again.")
 
     return {
         "booking_id": booking_id,
@@ -2229,7 +2605,7 @@ async def get_dashboard(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    today = date.today()
+    today = today_ist()
     today_str = str(today)
 
     await cursor.execute(
@@ -2291,9 +2667,9 @@ async def revenue_stats(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    today_str = str(date.today())
-    month_str = date.today().strftime("%Y-%m")
-    year_str = date.today().strftime("%Y")
+    today_str = str(today_ist())
+    month_str = today_ist().strftime("%Y-%m")
+    fy_from, fy_to = fy_bounds(fy_start_year())   # "this year" = 1 Apr - 31 Mar
 
     async def scalar(sql, params=None, multi=False):
         await cursor.execute(sql, params or [])
@@ -2311,34 +2687,16 @@ async def revenue_stats(
         [month_str]
     )
     year = await scalar(
-        "SELECT COALESCE(SUM(net_total),0) FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY')=:1",
-        [year_str]
+        "SELECT COALESCE(SUM(net_total),0) FROM daily_entries "
+        "WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1",
+        [fy_from, fy_to]
     )
-    # Split-aware cash/upi/card totals
-    # Handles: Cash, UPI, GPay, Card, Split|Cash:N|UPI:N|Card:N
+    # Cash/UPI/Card totals via the shared payment helper (backend/core/payments.py):
+    # UPI includes GPay/UPI and Bank Transfer; split parts count under their own method.
     cash_upi_card = await scalar(
-        """SELECT
-            SUM(CASE
-                WHEN pay_method='Cash' THEN net_total
-                WHEN pay_method LIKE 'Split|%' THEN
-                    CASE WHEN REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1) IS NOT NULL
-                         THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1))
-                         ELSE 0 END
-                ELSE 0 END) as cash_total,
-            SUM(CASE
-                WHEN pay_method IN ('UPI','GPay','GPay/UPI') THEN net_total
-                WHEN pay_method LIKE 'Split|%' THEN
-                    CASE WHEN REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1) IS NOT NULL
-                         THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1))
-                         ELSE 0 END
-                ELSE 0 END) as upi_total,
-            SUM(CASE
-                WHEN pay_method='Card' THEN net_total
-                WHEN pay_method LIKE 'Split|%' THEN
-                    CASE WHEN REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1) IS NOT NULL
-                         THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1))
-                         ELSE 0 END
-                ELSE 0 END) as card_total
+        f"""SELECT SUM({amount_sql('Cash')}) as cash_total,
+                   SUM({amount_sql('UPI')}) as upi_total,
+                   SUM({amount_sql('Card')}) as card_total
            FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY-MM')=:1""",
         [month_str], multi=True
     )
@@ -2377,7 +2735,10 @@ async def revenue_daily(
         sql += " AND entry_date=TO_DATE(:1,'YYYY-MM-DD')"; params.append(str(entry_date))
     elif month:
         sql += " AND TO_CHAR(entry_date,'YYYY-MM')=:1"; params.append(month)
-    if pay_method:
+    if pay_method in METHODS:
+        # Cash / UPI / Card: bills paid that way plus split bills with a part in it
+        sql += " AND " + filter_sql(pay_method)
+    elif pay_method:
         sql += f" AND pay_method=:{len(params)+1}"; params.append(pay_method)
     sql += " ORDER BY entry_date DESC, id DESC"
     await cursor.execute(sql, params)
@@ -2388,11 +2749,13 @@ async def revenue_daily(
 
 @revenue_router.get("/monthly")
 async def revenue_monthly(
-    year: str = Query(default=str(date.today().year)),
+    year: Optional[str] = Query(None, description="financial year by its start year: 2026 = 1 Apr 2026 - 31 Mar 2027"),
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
+    # Worked out on each request (India date), not once when the app started.
+    fy_from, fy_to = fy_bounds(int(year) if year else fy_start_year())
     # Split-aware cash/upi/card totals — same pattern /revenue/stats already
     # uses. Handles: Cash, UPI/GPay/GPay-UPI, Card, Split|Cash:N|UPI:N|Card:N.
     # Previously only matched the exact words 'Cash'/'UPI'/'Card', so a
@@ -2400,37 +2763,19 @@ async def revenue_monthly(
     # never matched any of the three and silently contributed ₹0 to all of
     # them here, even though the Net column next to it was already correct.
     await cursor.execute(
-        """SELECT TO_CHAR(entry_date,'MM') as month_num,
+        f"""SELECT TO_CHAR(entry_date,'MM') as month_num,
                   COUNT(*) as entries,
                   SUM(gross_total) as gross,
                   SUM(discount) as discounts,
                   SUM(net_total) as net,
-                  SUM(CASE
-                      WHEN pay_method='Cash' THEN net_total
-                      WHEN pay_method LIKE 'Split|%' THEN
-                          CASE WHEN REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1) IS NOT NULL
-                               THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1))
-                               ELSE 0 END
-                      ELSE 0 END) as cash,
-                  SUM(CASE
-                      WHEN pay_method IN ('UPI','GPay','GPay/UPI') THEN net_total
-                      WHEN pay_method LIKE 'Split|%' THEN
-                          CASE WHEN REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1) IS NOT NULL
-                               THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1))
-                               ELSE 0 END
-                      ELSE 0 END) as upi,
-                  SUM(CASE
-                      WHEN pay_method='Card' THEN net_total
-                      WHEN pay_method LIKE 'Split|%' THEN
-                          CASE WHEN REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1) IS NOT NULL
-                               THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1))
-                               ELSE 0 END
-                      ELSE 0 END) as card
+                  SUM({amount_sql('Cash')}) as cash,
+                  SUM({amount_sql('UPI')}) as upi,
+                  SUM({amount_sql('Card')}) as card
            FROM daily_entries
-           WHERE TO_CHAR(entry_date,'YYYY')=:1
+           WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1
            GROUP BY TO_CHAR(entry_date,'MM')
-           ORDER BY month_num""",
-        [year]
+           ORDER BY MIN(entry_date)""",
+        [fy_from, fy_to]
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
@@ -2460,73 +2805,164 @@ async def pending_dues(
 reports_router = APIRouter(prefix="/reports", tags=["reports"])
 
 
+def _norm_service(name) -> str:
+    """Same service written differently ('Hair Cut', 'haircut ') -> one key."""
+    return "".join((name or "").lower().split())
+
+
 @reports_router.get("/summary")
 async def reports_summary(
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to this month (India)"),
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Every number of the Reports page for one month. Income = bills only
+    (bridal and appointment advances are bills already). The financial-year
+    figure runs from 1 April up to the end of the chosen month."""
     cursor = db.cursor()
-    month_str = date.today().strftime("%Y-%m")
-    year_str = date.today().strftime("%Y")
+    month, yr, mo, dim, m_start, m_end = _month_bounds(month)
+    fy_from, _fy_to = fy_bounds(fy_start_year(date(yr, mo, 1)))
 
-    async def sc(sql, p=None):
-        await cursor.execute(sql, p or [])
-        r = await cursor.fetchone()
-        return r[0] if r else 0
+    async def income(d_from, d_to):
+        await cursor.execute(
+            f"""SELECT COALESCE(SUM(net_total),0), COUNT(*),
+                       COALESCE(SUM({amount_sql('Cash')}),0),
+                       COALESCE(SUM({amount_sql('UPI')}),0),
+                       COALESCE(SUM({amount_sql('Card')}),0)
+                FROM daily_entries
+                WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
+            [d_from, d_to])
+        tot, n, cash, upi, card = await cursor.fetchone()
+        tot, cash, upi, card = float(tot or 0), float(cash or 0), float(upi or 0), float(card or 0)
+        # Old bills saved as a bare "Split" with no amounts belong to no
+        # method (Part 3A rule); shown on their own line so the parts add up.
+        return {"total": tot, "bills": int(n or 0), "cash": cash, "upi": upi, "card": card,
+                "unsplit": round(tot - cash - upi - card, 2)}
 
-    daily_month = await sc("SELECT COALESCE(SUM(net_total),0) FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY-MM')=:1", [month_str])
-    # booking_date (not updated_at) is what actually represents "when the
-    # advance was paid" — updated_at changes on ANY edit to the booking
-    # (fixing a phone number, adding an add-on, anything), which was
-    # silently re-attributing old advances to whatever month they were
-    # last touched in, inflating that month/year's total.
-    bridal_advance_month = await sc(
-        """SELECT COALESCE(SUM(advance_paid),0) FROM bridal_bookings
-           WHERE TO_CHAR(booking_date,'YYYY-MM')=:1""", [month_str]
-    )
-    daily_year = await sc("SELECT COALESCE(SUM(net_total),0) FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY')=:1", [year_str])
-    bridal_advance_year = await sc(
-        """SELECT COALESCE(SUM(advance_paid),0) FROM bridal_bookings
-           WHERE TO_CHAR(booking_date,'YYYY')=:1""", [year_str]
-    )
+    inc_month = await income(m_start, m_end)
+    inc_fy = await income(fy_from, m_end)
+
+    # Bridal bookings whose event (wedding_date) falls in the month, by status
+    await cursor.execute(
+        """SELECT NVL(status,'Active'), COUNT(*), COALESCE(SUM(GREATEST(NVL(balance_due,0),0)),0)
+           FROM bridal_bookings
+           WHERE wedding_date >= TO_DATE(:1,'YYYY-MM-DD') AND wedding_date < TO_DATE(:2,'YYYY-MM-DD') + 1
+           GROUP BY NVL(status,'Active')""", [m_start, m_end])
+    bridal = {s: {"count": 0, "due": 0.0} for s in ("Active", "Completed", "Cancelled")}
+    for st, n, due in await cursor.fetchall():
+        b = bridal.setdefault(st, {"count": 0, "due": 0.0})
+        b["count"] += int(n or 0); b["due"] += float(due or 0)
+
+    await cursor.execute(
+        """SELECT COUNT(DISTINCT client_id) FROM daily_entries
+           WHERE client_id IS NOT NULL
+             AND entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
+        [m_start, m_end])
+    clients_month = int((await cursor.fetchone())[0] or 0)
+    await cursor.execute(
+        """SELECT COUNT(DISTINCT a.staff_id) FROM attendance a JOIN staff s ON s.id=a.staff_id
+           WHERE s.is_active=1 AND a.is_present=1
+             AND a.att_date >= TO_DATE(:1,'YYYY-MM-DD') AND a.att_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
+        [m_start, m_end])
+    staff_worked = int((await cursor.fetchone())[0] or 0)
+    await cursor.execute("SELECT COUNT(*) FROM staff WHERE is_active=1")
+    staff_count = int((await cursor.fetchone())[0] or 0)
+
     return {
-        "monthly_revenue": daily_month,
-        "bridal_advance_month": bridal_advance_month,
-        "total_profit_month": daily_month + bridal_advance_month,
-        "yearly_revenue": daily_year,
-        "bridal_advance_year": bridal_advance_year,
-        "total_profit_year": daily_year + bridal_advance_year,
-        "total_clients": await sc("SELECT COUNT(*) FROM clients"),
-        "bridal_bookings": await sc("SELECT COUNT(*) FROM bridal_bookings"),
-        "staff_count": await sc("SELECT COUNT(*) FROM staff WHERE is_active=1"),
-        "total_entries": await sc("SELECT COUNT(*) FROM daily_entries"),
+        "month": month, "fy_from": fy_from, "fy_to": m_end,
+        "income_month": inc_month, "income_fy": inc_fy,
+        "bridal": bridal,
+        "clients_month": clients_month,
+        "staff_worked": staff_worked, "staff_count": staff_count,
+        # old names, same meaning, for anything still reading them
+        "monthly_revenue": inc_month["total"], "total_profit_month": inc_month["total"],
+        "yearly_revenue": inc_fy["total"], "total_profit_year": inc_fy["total"],
+        "total_entries": inc_month["bills"],
     }
 
 
 @reports_router.get("/service-revenue")
 async def service_revenue(
-    from_date: Optional[date] = Query(None),
-    to_date: Optional[date] = Query(None),
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to this month (India)"),
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Revenue by service for one month, after the bill's discount (shared
+    over the bill's service lines by their price). Names that differ only in
+    case or spaces are one service; the two halves of a service split
+    between staff (same split_group on one bill) count as one service.
+    Lines with no price or a minus price (e.g. 'Less: appointment advance')
+    are not services and are left out."""
     cursor = db.cursor()
-    sql = """SELECT ei.service_name,
-                    COUNT(*) as count,
-                    SUM(ei.line_total) as revenue
-             FROM entry_items ei
-             JOIN daily_entries de ON de.id = ei.entry_id
-             WHERE 1=1"""
-    params = []
-    if from_date:
-        sql += " AND de.entry_date >= TO_DATE(:1,'YYYY-MM-DD')"; params.append(str(from_date))
-    if to_date:
-        sql += " AND de.entry_date <= TO_DATE(:2,'YYYY-MM-DD')"; params.append(str(to_date))
-    sql += " GROUP BY ei.service_name ORDER BY revenue DESC"
-    await cursor.execute(sql, params)
+    month, _yr, _mo, _dim, m_start, m_end = _month_bounds(month)
+    await cursor.execute(
+        """SELECT de.id, NVL(de.discount,0), ei.id, ei.service_name, NVL(ei.line_total,0), ei.split_group
+           FROM entry_items ei JOIN daily_entries de ON de.id = ei.entry_id
+           WHERE de.entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND de.entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1
+           ORDER BY de.id, ei.id""", [m_start, m_end])
     rows = await cursor.fetchall()
-    cols = [d[0].lower() for d in cursor.description]
-    return [dict(zip(cols, r)) for r in rows]
+    pos_total = {}
+    for eid, _disc, _iid, _name, lt, _g in rows:
+        if float(lt) > 0:
+            pos_total[eid] = pos_total.get(eid, 0.0) + float(lt)
+    out, spellings, seen_groups = {}, {}, set()
+    for eid, disc, _iid, name, lt, grp in rows:
+        lt = float(lt)
+        if lt <= 0 or not (name or "").strip():
+            continue
+        base = pos_total[eid]
+        share = lt * max(0.0, base - float(disc)) / base if base else 0.0
+        key = _norm_service(name)
+        r = out.setdefault(key, {"service_name": None, "count": 0, "revenue": 0.0, "gross": 0.0})
+        r["revenue"] += share; r["gross"] += lt
+        if not grp or (eid, grp) not in seen_groups:
+            r["count"] += 1
+            if grp: seen_groups.add((eid, grp))
+        sp = spellings.setdefault(key, {})
+        clean = " ".join(name.split())
+        sp[clean] = sp.get(clean, 0) + 1
+    for key, r in out.items():
+        # the spelling used most; on a tie, the first one billed
+        r["service_name"] = max(spellings[key].items(), key=lambda kv: kv[1])[0]
+        r["revenue"] = round(r["revenue"], 2); r["gross"] = round(r["gross"], 2)
+    return sorted(out.values(), key=lambda r: r["revenue"], reverse=True)
+
+
+@reports_router.get("/clients")
+async def report_clients(
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to this month (India)"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """New vs returning clients and the top 10 clients of a month, from
+    bills. New = the client's first bill ever is in this month."""
+    cursor = db.cursor()
+    month, _yr, _mo, _dim, m_start, m_end = _month_bounds(month)
+    await cursor.execute(
+        """SELECT m.client_id, m.spent, m.bills, m.visits,
+                  (SELECT MIN(p.entry_date) FROM daily_entries p WHERE p.client_id = m.client_id) AS first_bill,
+                  c.name, c.phone, m.any_name
+           FROM (SELECT client_id, SUM(net_total) AS spent, COUNT(*) AS bills,
+                        COUNT(DISTINCT entry_date) AS visits, MAX(client_name) AS any_name
+                 FROM daily_entries
+                 WHERE client_id IS NOT NULL
+                   AND entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1
+                 GROUP BY client_id) m
+           LEFT JOIN clients c ON c.id = m.client_id""", [m_start, m_end])
+    month_start = date.fromisoformat(m_start)
+    new = {"clients": 0, "spent": 0.0}
+    ret = {"clients": 0, "spent": 0.0}
+    rows = []
+    for cid, spent, bills, visits, first, name, phone, any_name in await cursor.fetchall():
+        first_d = first.date() if hasattr(first, "date") else first
+        is_new = first_d is None or first_d >= month_start
+        grp = new if is_new else ret
+        grp["clients"] += 1; grp["spent"] += float(spent or 0)
+        rows.append({"client_id": cid, "name": name or any_name or "", "phone": phone or "",
+                     "spent": float(spent or 0), "bills": int(bills or 0), "visits": int(visits or 0),
+                     "is_new": is_new})
+    rows.sort(key=lambda r: (-r["spent"], r["name"]))
+    return {"month": month, "new": new, "returning": ret, "top": rows[:10]}
 
 
 @reports_router.get("/staff-performance")
@@ -2535,61 +2971,31 @@ async def staff_performance(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Same numbers as each staff card's month detail (_month_salary)."""
     cursor = db.cursor()
-    from datetime import date as _date
-    if month:
-        yr, mo = month.split('-')
-        month_start = f"{yr}-{mo}-01"
-    else:
-        today = _date.today()
-        month_start = today.strftime('%Y-%m-01')
-        month = today.strftime('%Y-%m')
-    yr_i, mo_i = int(month_start[:4]), int(month_start[5:7])
-    import calendar
-    days_in_month = calendar.monthrange(yr_i, mo_i)[1]
-    month_end = f"{yr_i}-{mo_i:02d}-{days_in_month:02d}"
-
+    month, yr, mo, dim, m_start, m_end = _month_bounds(month)
     await cursor.execute(
-        """SELECT s.id, s.name, s.role, s.base_salary, NVL(s.salary_type,'commission') AS salary_type,
-                  COUNT(DISTINCT CASE WHEN a.is_present=1 THEN a.att_date END) as present_days,
-                  NVL(SUM(CASE WHEN a.half_day=1 THEN 1 ELSE 0 END), 0) as half_day_count,
-                  NVL(SUM(CASE WHEN a.morning_duty=1 THEN 1 ELSE 0 END), 0) as morning_duty_count,
-                  NVL((SELECT COUNT(*) FROM entry_items ei
-                       JOIN daily_entries de ON de.id=ei.entry_id
-                       WHERE ei.staff_id=s.id
-                         AND de.entry_date >= TO_DATE(:1,'YYYY-MM-DD')
-                         AND de.entry_date <= TO_DATE(:2,'YYYY-MM-DD')
-                  ), 0) AS services_count,
-                  NVL((SELECT SUM(ei.line_total) FROM entry_items ei
-                       JOIN daily_entries de ON de.id=ei.entry_id
-                       WHERE ei.staff_id=s.id
-                         AND de.entry_date >= TO_DATE(:3,'YYYY-MM-DD')
-                         AND de.entry_date <= TO_DATE(:4,'YYYY-MM-DD')
-                  ), 0) AS monthly_revenue
-           FROM staff s
-           LEFT JOIN attendance a ON a.staff_id=s.id
-             AND a.att_date >= TO_DATE(:5,'YYYY-MM-DD')
-             AND a.att_date <= TO_DATE(:6,'YYYY-MM-DD')
-           WHERE s.is_active=1
-           GROUP BY s.id, s.name, s.role, s.base_salary, s.salary_type
-           ORDER BY monthly_revenue DESC""",
-        [month_start, month_end, month_start, month_end, month_start, month_end]
-    )
-    rows = await cursor.fetchall()
-    cols = [d[0].lower() for d in cursor.description]
-    result = [dict(zip(cols, r)) for r in rows]
-
-    await cursor.execute(
-        """SELECT COUNT(*) FROM day_off_dates
-           WHERE off_date>=TO_DATE(:1,'YYYY-MM-DD') AND off_date<=TO_DATE(:2,'YYYY-MM-DD')""",
-        [month_start, month_end]
-    )
-    day_off_count = (await cursor.fetchone())[0]
-
-    for r in result:
-        r['month'] = month
-        r['days_in_month'] = days_in_month
-        r['day_off_count'] = day_off_count
+        """SELECT id, name, role, base_salary, device_user_id, NVL(salary_type,'commission')
+           FROM staff WHERE is_active=1""")
+    staff_rows = await cursor.fetchall()
+    att, svcs, day_off_set = await _load_month_data(cursor, m_start, m_end)
+    hist = await _pay_histories(cursor)
+    result = []
+    for sid, name, role, base, dev, stype in staff_rows:
+        info = _pay_values_for_month({"id": sid, "name": name, "role": role, "base_salary": base or 0,
+                                      "device_user_id": dev, "salary_type": stype}, hist.get(sid), month)
+        _d, sm = _month_salary(info, yr, mo, dim, att.get(sid, {}), svcs.get(sid, []), day_off_set)
+        result.append({
+            "id": sid, "name": name, "role": role, "base_salary": info["base_salary"], "salary_type": info["salary_type"],
+            "present_days": sm["present_days"], "half_day_count": sm["half_day_count"],
+            "morning_duty_count": sm["morning_duty_count"], "services_count": sm["services_count"],
+            "monthly_revenue": sm["monthly_revenue"], "commission_pct": sm["commission_pct"],
+            "commission_amt": sm["commission_amt"], "base_earned": sm["base_earned"],
+            "morning_duty_pay": sm["morning_duty_pay"], "timing_net": sm["timing_net"],
+            "total_salary": sm["total_salary"],
+            "month": month, "days_in_month": dim, "day_off_count": sm["day_off_count"],
+        })
+    result.sort(key=lambda r: r["monthly_revenue"], reverse=True)
     return result
 
 
@@ -2605,19 +3011,81 @@ async def record_salary_payment(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Owner rule: one salary payment per staff member and month. The staff
+    row is locked first, so two clicks at the same moment can't both pass."""
+    import calendar
+    if not data.total_paid or data.total_paid <= 0:
+        raise HTTPException(status_code=400, detail="Enter the amount paid")
     cursor = db.cursor()
-    await cursor.execute(
-        """INSERT INTO salary_payments (staff_id, pay_month, base_amount, commission, total_paid, notes, created_by)
-           VALUES (:1,:2,:3,:4,:5,:6,:7)""",
-        [data.staff_id, data.pay_month, data.base_amount, data.commission,
-         data.total_paid, data.notes, int(current_user["id"])]
-    )
-    await cursor.execute(
-        "UPDATE staff SET paid_salary=paid_salary+:1 WHERE id=:2",
-        [data.total_paid, data.staff_id]
-    )
-    await db.commit()
+    try:
+        await cursor.execute("SELECT id FROM staff WHERE id=:1 FOR UPDATE", [data.staff_id])
+        if not await cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Staff not found")
+        await cursor.execute(
+            "SELECT COUNT(*) FROM salary_payments WHERE staff_id=:1 AND pay_month=:2",
+            [data.staff_id, data.pay_month])
+        if (await cursor.fetchone())[0]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Salary for {calendar.month_name[int(data.pay_month[5:7])]} is already paid")
+        await cursor.execute(
+            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO salary_payments
+                   (staff_id, pay_month, base_amount, commission, total_paid, notes, created_by)
+               VALUES (:1,:2,:3,:4,:5,:6,:7)""",
+            [data.staff_id, data.pay_month, data.base_amount, data.commission,
+             data.total_paid, data.notes, int(current_user["id"])]
+        )
+        await cursor.execute(
+            "UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET paid_salary=paid_salary+:1 WHERE id=:2",
+            [data.total_paid, data.staff_id]
+        )
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Salary payment for staff {data.staff_id} failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the salary payment. Nothing was saved. Please try again.")
     return {"message": "Salary recorded", "staff_id": data.staff_id, "amount": data.total_paid}
+
+
+@salary_router.delete("/pay")
+async def undo_salary_payment(
+    staff_id: int = Query(...),
+    pay_month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Owner only: remove a month's salary payment that was a mistake, so it
+    can be paid again. One transaction."""
+    import calendar
+    cursor = db.cursor()
+    try:
+        await cursor.execute("SELECT id FROM staff WHERE id=:1 FOR UPDATE", [staff_id])
+        if not await cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Staff not found")
+        await cursor.execute(
+            "SELECT NVL(SUM(total_paid),0), COUNT(*) FROM salary_payments WHERE staff_id=:1 AND pay_month=:2",
+            [staff_id, pay_month])
+        amt, n = await cursor.fetchone()
+        if not n:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No salary payment for {calendar.month_name[int(pay_month[5:7])]} to remove")
+        await cursor.execute(
+            "DELETE /*+ DISABLE_PARALLEL_DML */ FROM salary_payments WHERE staff_id=:1 AND pay_month=:2",
+            [staff_id, pay_month])
+        await cursor.execute(
+            "UPDATE /*+ DISABLE_PARALLEL_DML */ staff SET paid_salary=GREATEST(0, NVL(paid_salary,0)-:1) WHERE id=:2",
+            [float(amt or 0), staff_id])
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Undo salary payment for staff {staff_id} {pay_month} failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not remove the payment. Nothing was changed. Please try again.")
+    return {"removed": float(amt or 0), "staff_id": staff_id, "pay_month": pay_month}
 
 
 # ════════════════════════════════
@@ -2657,14 +3125,15 @@ async def membership_expiry_alerts(
     await cursor.execute(
         """SELECT c.name, c.phone, m.membership_id, m.status,
                   TO_CHAR(m.expiry_date,'YYYY-MM-DD') as expiry_date,
-                  ROUND(m.expiry_date - SYSDATE) as days_remaining,
+                  ROUND(m.expiry_date - :now_ist) as days_remaining,
                   c.id as client_id, m.id as mem_id,
                   m.beauty_points
            FROM memberships m
            JOIN clients c ON c.id=m.client_id
            WHERE m.status='Active'
-             AND m.expiry_date <= SYSDATE + 15
-           ORDER BY m.expiry_date ASC"""
+             AND m.expiry_date <= :now_ist + 15
+           ORDER BY m.expiry_date ASC""",
+        {"now_ist": now_ist()}
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
@@ -2679,50 +3148,30 @@ async def membership_inactivity_alerts(
     """
     Exclusive members must visit at least once every 2 months (60 days) or
     their membership is automatically discontinued and they revert to a
-    Regular client. Warns 15 days before that deadline; auto-converts once
-    the deadline has passed (checked whenever this endpoint is called).
-    """
-    cursor = db.cursor()
+    Regular client. Warns 15 days before that deadline.
 
-    # Auto-discontinue memberships whose last visit was 60+ days ago.
-    # Uses whichever is MOST RECENT of: the client's last visit, the
-    # membership's own start_date, or the membership row's updated_at.
-    # Without the start_date/updated_at fallbacks, a reactivated membership
-    # would still get judged by the client's old stale last_visit (which is,
-    # by definition, already 60+ days old — that's why they were
-    # discontinued in the first place), auto-discontinuing it again on the
-    # very next check. updated_at is the extra safety net: it's always set
-    # to the exact moment of reactivation regardless of what start_date was
-    # actually submitted on that form (e.g. if it was mistakenly left/reset
-    # to an old date), so a just-touched membership always gets a fresh
-    # 60-day window either way.
-    # grace_days (staff-granted, per-client, see /membership/grace-period)
-    # pushes this deadline out further for that one client only — 0 for
-    # everyone else, so this is a no-op unless someone was actually granted
-    # extra days.
+    Read-only: the discontinuing itself runs once a night in the scheduler
+    (run_membership_inactivity_job, 00:30 India time) with the same rule. It
+    used to happen here, on every app open. "discontinued" now lists the
+    members that job stopped in the last 24 hours (it stamps updated_at), so
+    the screen can still show its one-time notice.
+    """
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    cursor = db.cursor()
+    # updated_at is stamped by the database's UTC clock, so compare in UTC.
+    since_utc = (_dt.now(_tz.utc) - _td(days=1)).replace(tzinfo=None)
     await cursor.execute(
         """SELECT m.id, c.id, c.name
            FROM memberships m
            JOIN clients c ON c.id = m.client_id
-           WHERE m.status = 'Active'
-             AND GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) <= SYSDATE - 60 - NVL(m.grace_days,0)"""
+           WHERE m.status = 'Discontinued'
+             AND m.notes LIKE '%[Auto-discontinued: no visit in 2 months]%'
+             AND m.updated_at >= :since_utc
+           ORDER BY m.id""",
+        {"since_utc": since_utc}
     )
-    to_discontinue = await cursor.fetchall()
-    discontinued = []
-    for mem_id, client_id, name in to_discontinue:
-        await cursor.execute(
-            """UPDATE memberships SET status='Discontinued',
-                   notes = NVL(notes,'') || ' [Auto-discontinued: no visit in 2 months]'
-               WHERE id=:1""",
-            [mem_id]
-        )
-        await cursor.execute(
-            "UPDATE clients SET client_type='Regular' WHERE id=:1",
-            [client_id]
-        )
-        discontinued.append({"client_id": client_id, "name": name})
-    if to_discontinue:
-        await db.commit()
+    discontinued = [{"client_id": cid, "name": name, "membership_db_id": mid}
+                    for mid, cid, name in await cursor.fetchall()]
 
     # Warn about still-Active members approaching the 60-day deadline. Uses
     # the same GREATEST(last_visit, start_date, updated_at) baseline as the
@@ -2733,12 +3182,13 @@ async def membership_inactivity_alerts(
         """SELECT c.name, c.phone, m.membership_id, c.id as client_id,
                   TO_CHAR(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at),'YYYY-MM-DD') as last_visit,
                   TO_CHAR(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0),'YYYY-MM-DD') as visit_deadline,
-                  ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - SYSDATE) as days_left
+                  ROUND(GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) + 60 + NVL(m.grace_days,0) - :now_ist) as days_left
            FROM memberships m
            JOIN clients c ON c.id = m.client_id
            WHERE m.status = 'Active'
-             AND GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) <= SYSDATE - 45
-           ORDER BY days_left ASC"""
+             AND GREATEST(NVL(c.last_visit, m.start_date), m.start_date, m.updated_at) <= :now_ist - 45
+           ORDER BY days_left ASC""",
+        {"now_ist": now_ist()}
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
@@ -2753,6 +3203,28 @@ async def membership_inactivity_alerts(
 
 inquiry_router = APIRouter(prefix="/inquiries", tags=["inquiries"])
 
+def _inq_text(data: dict, key: str) -> str:
+    return str(data.get(key) or "").strip()
+
+
+def _inq_day(value, what: str):
+    """'' / None -> None, else a YYYY-MM-DD string (400 if it isn't one)."""
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10]).isoformat()
+    except ValueError:
+        raise HTTPException(400, f"{what} must be a date (YYYY-MM-DD)")
+
+
+def _inq_with_meta(row: dict, meta: Optional[dict]) -> dict:
+    m = meta or inq_meta.empty_meta()
+    row.update({"follow_up": m.get("follow_up"), "last_contacted": m.get("last_contacted"),
+                "history": m.get("history") or [], "lost_reason": m.get("lost_reason"),
+                "converted_to": m.get("converted_to")})
+    return row
+
+
 @inquiry_router.get("")
 async def list_inquiries(
     search: Optional[str] = Query(None),
@@ -2760,6 +3232,9 @@ async def list_inquiries(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """All inquiries (Converted ones too: the screen hides them unless the
+    'Converted' filter is chosen, and still counts them), each with its
+    follow-up date, last contacted date, history, reason and booking link."""
     cursor = db.cursor()
     sql = """SELECT id, name, phone, service, event_date, budget, source,
                     status, notes, created_at
@@ -2775,7 +3250,36 @@ async def list_inquiries(
     await cursor.execute(sql, params)
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
-    return [dict(zip(cols, r)) for r in rows]
+    metas = await inq_meta.all_meta(cursor)
+    return [_inq_with_meta(dict(zip(cols, r)), metas.get(r[0])) for r in rows]
+
+
+@inquiry_router.get("/follow-ups")
+async def inquiry_follow_ups(
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Open inquiries (New / Followed Up) whose follow-up date is today or
+    already past (India date), oldest first."""
+    cursor = db.cursor()
+    today = today_ist().isoformat()
+    metas = await inq_meta.all_meta(cursor)
+    due = {iid: m for iid, m in metas.items() if m.get("follow_up") and m["follow_up"] <= today}
+    if not due:
+        return []
+    await cursor.execute(
+        """SELECT id, name, phone, service, event_date, status, created_at
+           FROM inquiries WHERE status IN ('New','Followed Up')""")
+    cols = [d[0].lower() for d in cursor.description]
+    out = []
+    for r in await cursor.fetchall():
+        if r[0] in due:
+            row = _inq_with_meta(dict(zip(cols, r)), due[r[0]])
+            row["overdue"] = row["follow_up"] < today
+            out.append(row)
+    out.sort(key=lambda x: (x["follow_up"], x["id"]))
+    return out
+
 
 @inquiry_router.post("")
 async def create_inquiry(
@@ -2783,16 +3287,35 @@ async def create_inquiry(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    name, phone = _inq_text(data, 'name'), _inq_text(data, 'phone')
+    if not name:
+        raise HTTPException(400, "Enter the client's name")
+    if not phone:
+        raise HTTPException(400, "Enter the phone number")
+    follow_up = _inq_day(data.get('follow_up'), "Follow-up date")
     cursor = db.cursor()
-    await cursor.execute(
-        """INSERT INTO inquiries (name, phone, service, event_date, budget, source, status, notes)
-           VALUES (:1, :2, :3, TO_DATE(:4,'YYYY-MM-DD'), :5, :6, :7, :8)""",
-        [data.get('name'), data.get('phone'), data.get('service'),
-         data.get('date') or None, data.get('budget') or 0,
-         data.get('source','Walk-in'), data.get('status','New'), data.get('notes')]
-    )
-    await db.commit()
-    return {"created": True}
+    try:
+        await cursor.execute(
+            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO inquiries (name, phone, service, event_date, budget, source, status, notes)
+               VALUES (:1, :2, :3, TO_DATE(:4,'YYYY-MM-DD'), :5, :6, :7, :8)
+               RETURNING id INTO :9""",
+            [name, phone, data.get('service'),
+             data.get('date') or None, data.get('budget') or 0,
+             data.get('source','Walk-in'), data.get('status','New'), data.get('notes'),
+             cursor.var(oracledb.NUMBER)]
+        )
+        new_id = int(cursor.bindvars[-1].getvalue()[0])
+        if follow_up:
+            meta = inq_meta.empty_meta(); meta["follow_up"] = follow_up
+            await inq_meta.put_meta(cursor, new_id, meta, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry save failed, nothing saved: {e}")
+        raise HTTPException(500, "Could not save the inquiry. Nothing was saved. Please try again.")
+    return {"created": True, "id": new_id}
 
 @inquiry_router.put("/{inquiry_id}")
 async def update_inquiry(
@@ -2801,25 +3324,91 @@ async def update_inquiry(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Inquiry columns as before, plus follow_up (date or '' to clear) and
+    lost_reason (when marked Not Interested), kept in its system_config row."""
     cursor = db.cursor()
+    for k in ('name', 'phone'):
+        if k in data and not _inq_text(data, k):
+            raise HTTPException(400, "Enter the client's name" if k == 'name' else "Enter the phone number")
+    if data.get('status') == 'Not Interested' and data.get('lost_reason') not in inq_meta.LOST_REASONS:
+        raise HTTPException(400, "Choose why: " + ", ".join(inq_meta.LOST_REASONS))
     fields, values = [], []
     allowed = ['name','phone','service','budget','source','status','notes']
     for k, v2 in data.items():
         if k in allowed:
+            if k in ('name', 'phone'):
+                v2 = _inq_text(data, k)
             fields.append(f"{k}=:{len(values)+1}")
             values.append(v2)
     if data.get('date'):
         fields.append(f"event_date=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
         values.append(data['date'])
-    if not fields:
+    meta_change = 'follow_up' in data or data.get('status') == 'Not Interested'
+    if not fields and not meta_change:
         return {"error": "No valid fields"}
-    values.append(inquiry_id)
-    await cursor.execute(
-        f"UPDATE inquiries SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
-        values
-    )
-    await db.commit()
+    follow_up = _inq_day(data.get('follow_up'), "Follow-up date") if 'follow_up' in data else None
+    try:
+        await cursor.execute("SELECT id FROM inquiries WHERE id=:1 FOR UPDATE", [inquiry_id])
+        if not await cursor.fetchone():
+            raise HTTPException(404, "Inquiry not found")
+        if fields:
+            values.append(inquiry_id)
+            await cursor.execute(
+                f"UPDATE /*+ DISABLE_PARALLEL_DML */ inquiries SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
+                values
+            )
+        if meta_change:
+            meta = await inq_meta.get_meta(cursor, inquiry_id)
+            if 'follow_up' in data:
+                meta["follow_up"] = follow_up
+            if data.get('status') == 'Not Interested':
+                meta["lost_reason"] = data['lost_reason']
+                inq_meta.add_history(meta, f"Not interested: {data['lost_reason']}", contact=False)
+            await inq_meta.put_meta(cursor, inquiry_id, meta, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry {inquiry_id} update failed, nothing changed: {e}")
+        raise HTTPException(500, "Could not update the inquiry. Nothing was changed. Please try again.")
     return {"updated": inquiry_id}
+
+
+@inquiry_router.post("/{inquiry_id}/convert")
+async def convert_inquiry(
+    inquiry_id: int,
+    data: dict,
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """'Convert to booking': called by the screen only AFTER the Bridal
+    booking / Appointment opened from this inquiry was saved. Marks it
+    Converted and links it ({type, ref}). Already converted -> unchanged."""
+    kind = data.get('type')
+    ref = str(data.get('ref') or '').strip()
+    if kind not in ('Bridal', 'Appointment', 'Bill') or not ref:
+        raise HTTPException(400, "Booking type and number are needed")
+    cursor = db.cursor()
+    try:
+        await cursor.execute("SELECT status, created_at FROM inquiries WHERE id=:1 FOR UPDATE", [inquiry_id])
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(404, "Inquiry not found")
+        if row[0] == 'Converted':
+            await db.rollback()
+            return {"id": inquiry_id, "already": True,
+                    "converted_to": (await inq_meta.get_meta(cursor, inquiry_id)).get("converted_to")}
+        note = await inq_meta.mark_converted(cursor, inquiry_id, kind, ref, int(current_user["id"]), row[1])
+        await db.commit()
+        return note
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry {inquiry_id} convert failed, nothing changed: {e}")
+        raise HTTPException(500, "Could not mark the inquiry Converted. Please try again.")
+
 
 @inquiry_router.delete("/{inquiry_id}")
 async def delete_inquiry(
@@ -2828,9 +3417,30 @@ async def delete_inquiry(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    await cursor.execute("DELETE FROM inquiries WHERE id=:1", [inquiry_id])
-    await db.commit()
+    try:
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM inquiries WHERE id=:1", [inquiry_id])
+        await inq_meta.delete_meta(cursor, inquiry_id)
+        await db.commit()
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry {inquiry_id} delete failed, nothing deleted: {e}")
+        raise HTTPException(500, "Could not delete the inquiry. Please try again.")
     return {"deleted": inquiry_id}
+
+
+async def _inq_contacted(db, inquiry_id: int, text: str, user_id) -> None:
+    """Last contacted + history line after a WhatsApp went out. Never fails
+    the send (the message is already gone)."""
+    cursor = db.cursor()
+    try:
+        meta = await inq_meta.get_meta(cursor, inquiry_id)
+        inq_meta.add_history(meta, text)
+        await inq_meta.put_meta(cursor, inquiry_id, meta, user_id)
+        await db.commit()
+    except Exception as e:
+        try: await db.rollback()
+        except Exception: pass
+        logger.error(f"Inquiry {inquiry_id}: could not note '{text}': {e}")
 
 
 @inquiry_router.post("/{inquiry_id}/whatsapp")
@@ -2855,6 +3465,8 @@ async def send_inquiry_whatsapp(
         db, phone, "inquiry", [name, service or "our services"],
         ref_id=inquiry_id, user_name=name,
     )
+    if result.get("success"):
+        await _inq_contacted(db, inquiry_id, "WhatsApp sent", int(current_user["id"]))
     return result
 
 
@@ -2925,4 +3537,6 @@ async def send_inquiry_booklet_whatsapp(
         media_url=doc_url, media_filename=_BOOKLET_DISPLAY_FILENAME,
         ref_id=inquiry_id, user_name=name,
     )
+    if result.get("success"):
+        await _inq_contacted(db, inquiry_id, "Booklet sent", int(current_user["id"]))
     return result

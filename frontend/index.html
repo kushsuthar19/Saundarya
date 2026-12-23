@@ -700,7 +700,6 @@ table tbody tr:hover td{background:var(--bg2)}
     <button class="nb nc-teal" data-sec="daily" onclick="go(this,'daily')"><i class="fas fa-pen-ruler nb-ico"></i>Daily Entry</button>
     <button class="nb nc-sky" data-sec="clients" onclick="go(this,'clients')"><i class="fas fa-users nb-ico"></i>Clients</button>
     <button class="nb nc-emerald" data-sec="inquiry" onclick="go(this,'inquiry')"><i class="fas fa-phone-alt nb-ico"></i>Inquiry</button>
-    <button class="nb nc-coral" data-sec="broadcast" onclick="go(this,'broadcast')"><i class="fab fa-whatsapp nb-ico"></i>Broadcast</button>
     <button class="nb nc-emerald" data-sec="staff" onclick="go(this,'staff')" data-admin="1"><i class="fas fa-lock nb-ico"></i>Staff</button>
     <button class="nb nc-amber" data-sec="revenue" onclick="go(this,'revenue')" data-admin="1"><i class="fas fa-lock nb-ico"></i>Revenue</button>
     <button class="nb nc-gold" data-sec="reports" onclick="go(this,'reports')" data-admin="1"><i class="fas fa-lock nb-ico"></i>Reports</button>
@@ -787,6 +786,8 @@ table tbody tr:hover td{background:var(--bg2)}
         </div>
       </div></div>
   </div>
+  <div class="card" style="margin-top:14px"><div class="card-hd emerald"><div class="card-hd-t"><i class="fas fa-phone-alt"></i>Follow up today</div></div>
+    <div class="card-body" id="dash-fu-list" style="min-height:40px"></div></div>
 </div>
 
 <!-- ═══ APPOINTMENTS ═══ -->
@@ -810,6 +811,7 @@ table tbody tr:hover td{background:var(--bg2)}
       </div>
       <div class="fl"><label><i class="fas fa-user-tie"></i>Staff</label><select id="a-staff"><option value="">Select staff</option></select></div>
       <div class="fl"><label><i class="fas fa-rupee-sign"></i>Advance (₹)</label><input type="number" id="a-adv" placeholder="0"></div>
+      <div class="fl"><label><i class="fas fa-wallet"></i>Advance paid by</label><select id="a-adv-pay"><option>Cash</option><option>GPay/UPI</option><option>Card</option></select></div>
       <div class="fl"><label><i class="fas fa-info-circle"></i>Status</label>
         <select id="a-status"><option>Confirmed</option><option>Pending</option><option>Completed</option><option>Cancelled</option></select>
       </div>
@@ -1539,6 +1541,7 @@ table tbody tr:hover td{background:var(--bg2)}
     <div class="ow"><table><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Visits</th><th>Spent</th><th>Staff</th><th>Notes</th><th>Action</th></tr></thead>
       <tbody id="cl-tbody"><tr><td colspan="10" style="text-align:center;color:var(--ink4);padding:20px">No clients yet</td></tr></tbody>
     </table></div>
+    <div id="cl-pager" style="display:none;padding:10px 14px;gap:4px;align-items:center;flex-wrap:wrap;font-size:11px"></div>
   </div>
 </div>
 
@@ -1658,9 +1661,9 @@ table tbody tr:hover td{background:var(--bg2)}
       <div class="kpi k-gold"><i class="kpi-ico fas fa-chart-line"></i><div class="kpi-l">This Year</div><div class="kpi-v" id="rv-year">₹0</div></div>
       <div class="kpi k-teal"><i class="kpi-ico fas fa-money-bill-wave"></i><div class="kpi-l">Cash (Month)</div><div class="kpi-v" id="rv-cash">₹0</div></div>
       <div class="kpi k-sky"><i class="kpi-ico fas fa-mobile-alt"></i><div class="kpi-l">UPI (Month)</div><div class="kpi-v" id="rv-upi">₹0</div></div>
+      <div class="kpi k-emerald"><i class="kpi-ico fas fa-credit-card"></i><div class="kpi-l">Card (Month)</div><div class="kpi-v" id="rv-card">₹0</div></div>
       <div class="kpi k-rose"><i class="kpi-ico fas fa-exclamation-triangle"></i><div class="kpi-l">Pending Dues</div><div class="kpi-v" id="rv-pd">₹0</div><div class="kpi-s">Owner only</div></div>
     <div class="kpi k-violet"><i class="kpi-ico fas fa-gem"></i><div class="kpi-l">Bridal Advance</div><div class="kpi-v" id="rv-adv">₹0</div><div class="kpi-s">Collected</div></div>
-    <div class="kpi k-teal"><i class="kpi-ico fas fa-chart-line"></i><div class="kpi-l">Total Profit</div><div class="kpi-v" id="rv-profit">₹0</div><div class="kpi-s">Daily + Bridal</div></div>
     </div>
     <!-- Calendar View -->
     <div id="rv-cv" style="display:none">
@@ -1750,23 +1753,33 @@ table tbody tr:hover td{background:var(--bg2)}
     <div class="ptitle"><i class="fas fa-chart-bar" style="color:var(--gold)"></i>Reports & Analytics</div>
     <div class="psub">Service revenue, staff performance, client insights</div>
     <div class="nline gold"></div>
-    <div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="btn btn-ghost btn-sm" onclick="lockSec('reports')"><i class="fas fa-lock"></i>Lock</button></div>
+    <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-bottom:10px">
+      <label for="rpt-month" style="font-size:11px;color:var(--ink3)">Month</label>
+      <input type="month" id="rpt-month" class="fsel" style="border:1px solid var(--border);border-radius:var(--r8);padding:6px 10px;font-size:12px;background:var(--surface)" onchange="updateReports()">
+      <button class="btn btn-ghost btn-sm" onclick="lockSec('reports')"><i class="fas fa-lock"></i>Lock</button></div>
     <div class="rg">
-      <div class="rc" style="border-top:3px solid var(--amber)"><i class="fas fa-rupee-sign" style="color:var(--amber);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Monthly Revenue</div><div class="rc-v" id="rpt-m">₹0</div><div class="rc-t">This month</div></div>
-      <div class="rc" style="border-top:3px solid var(--gold)"><i class="fas fa-chart-line" style="color:var(--gold);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Yearly Revenue</div><div class="rc-v" id="rpt-y">₹0</div><div class="rc-t">This year</div></div>
-      <div class="rc" style="border-top:3px solid var(--sky)"><i class="fas fa-users" style="color:var(--sky);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Total Clients</div><div class="rc-v" id="rpt-cl">0</div><div class="rc-t">Registered</div></div>
-      <div class="rc" style="border-top:3px solid var(--violet)"><i class="fas fa-gem" style="color:var(--violet);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Bridal Bookings</div><div class="rc-v" id="rpt-br">0</div><div class="rc-t">Active</div></div>
-      <div class="rc" style="border-top:3px solid var(--emerald)"><i class="fas fa-users-cog" style="color:var(--emerald);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Staff Members</div><div class="rc-v" id="rpt-st">0</div><div class="rc-t">Employees</div></div>
-      <div class="rc" style="border-top:3px solid var(--teal)"><i class="fas fa-receipt" style="color:var(--teal);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Total Entries</div><div class="rc-v" id="rpt-ent">0</div><div class="rc-t">Daily records</div></div>
+      <div class="rc" style="border-top:3px solid var(--amber)"><i class="fas fa-rupee-sign" style="color:var(--amber);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Income this month</div><div class="rc-v" id="rpt-m">₹0</div><div class="rc-t" id="rpt-m-t">This month</div><div class="rc-t" id="rpt-m-split"></div></div>
+      <div class="rc" style="border-top:3px solid var(--gold)"><i class="fas fa-chart-line" style="color:var(--gold);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Income this financial year (Apr–Mar)</div><div class="rc-v" id="rpt-y">₹0</div><div class="rc-t" id="rpt-y-t">From 1 April</div><div class="rc-t" id="rpt-y-split"></div></div>
+      <div class="rc" style="border-top:3px solid var(--sky)"><i class="fas fa-users" style="color:var(--sky);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Clients billed</div><div class="rc-v" id="rpt-cl">0</div><div class="rc-t" id="rpt-cl-t">This month</div></div>
+      <div class="rc" style="border-top:3px solid var(--violet)"><i class="fas fa-gem" style="color:var(--violet);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Bridal bookings (event this month)</div><div class="rc-v" id="rpt-br">0</div><div class="rc-t" id="rpt-br-split">Active 0 · Completed 0 · Cancelled 0</div><div class="rc-t" id="rpt-br-due"></div></div>
+      <div class="rc" style="border-top:3px solid var(--emerald)"><i class="fas fa-users-cog" style="color:var(--emerald);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Staff worked</div><div class="rc-v" id="rpt-st">0</div><div class="rc-t" id="rpt-st-t">This month</div></div>
+      <div class="rc" style="border-top:3px solid var(--teal)"><i class="fas fa-receipt" style="color:var(--teal);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Bills</div><div class="rc-v" id="rpt-ent">0</div><div class="rc-t">This month</div></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
       <div class="card"><div class="card-hd gold"><div class="card-hd-t"><i class="fas fa-chart-bar"></i>Revenue by Service</div></div>
         <div class="card-body"><div style="position:relative;height:200px"><canvas id="svcChart"></canvas></div></div></div>
       <div class="card"><div class="card-hd emerald"><div class="card-hd-t"><i class="fas fa-star"></i>Staff Performance</div></div>
-        <div class="card-body"><div class="ow"><table style="font-size:11px"><thead><tr><th>Staff</th><th>Services</th><th>Revenue</th><th>Commission</th></tr></thead>
-          <tbody id="perf-tb"><tr><td colspan="4" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody>
+        <div class="card-body"><div class="ow"><table style="font-size:11px"><thead><tr><th>Staff</th><th>Services</th><th>Business done</th><th>Commission</th><th>Salary</th></tr></thead>
+          <tbody id="perf-tb"><tr><td colspan="5" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody>
         </table></div></div></div>
     </div>
+    <div class="card" style="margin-top:14px"><div class="card-hd sky"><div class="card-hd-t"><i class="fas fa-user-friends"></i>Clients: new vs returning · Top 10</div></div>
+      <div class="card-body"><div style="display:grid;grid-template-columns:1fr 2fr;gap:14px">
+        <div class="ow"><table style="font-size:11px"><thead><tr><th></th><th>Clients</th><th>Spent</th></tr></thead>
+          <tbody id="rpt-nvr-tb"><tr><td colspan="3" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody></table></div>
+        <div class="ow"><table style="font-size:11px"><thead><tr><th>#</th><th>Client</th><th>Visits</th><th>Bills</th><th>Spent</th></tr></thead>
+          <tbody id="rpt-top-tb"><tr><td colspan="5" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody></table></div>
+      </div></div></div>
   </div>
 </div>
 
@@ -1806,6 +1819,7 @@ table tbody tr:hover td{background:var(--bg2)}
           </select>
         </div>
         <div class="fl"><label>Event Date</label><input type="date" id="inq-date"></div>
+        <div class="fl"><label>Follow-up Date</label><input type="date" id="inq-follow"></div>
         <div class="fl"><label>Budget (₹)</label><input type="number" id="inq-budget" placeholder="0"></div>
         <div class="fl"><label>Source</label>
           <select id="inq-source">
@@ -1832,6 +1846,7 @@ table tbody tr:hover td{background:var(--bg2)}
     </select>
     <button class="btn btn-emerald btn-sm" onclick="v('inq-form').style.display='block'"><i class="fas fa-plus"></i>Add Inquiry</button>
   </div>
+  <div id="inq-counts" style="font-size:11px;color:var(--ink3);margin-bottom:8px"></div>
   <!-- Inquiry List -->
   <div class="tbl-wrap">
     <div class="ow"><table><thead><tr>
@@ -1842,38 +1857,12 @@ table tbody tr:hover td{background:var(--bg2)}
   </div>
 </div>
 
-<div id="sec-broadcast" class="sec">
-  <div class="ptitle"><i class="fab fa-whatsapp" style="color:var(--coral)"></i>WhatsApp Broadcast</div>
-  <div class="psub">Save a click-to-send template, then blast it to all clients, a tag, or a hand-picked list. Each template needs its own AiSensy campaign already WhatsApp-approved.</div>
-  <div class="nline" style="background:var(--coral)"></div>
-
-  <div style="display:flex;gap:8px;margin:12px 0;flex-wrap:wrap">
-    <button class="btn btn-emerald btn-sm" onclick="openWaTemplateForm()"><i class="fas fa-plus"></i>New Template</button>
-    <button class="btn btn-ghost btn-sm" onclick="openWaHistoryModal()"><i class="fas fa-history"></i>Send History</button>
+<!-- ═══ INQUIRY CHOICE (Not Interested reason / Convert to booking) ═══ -->
+<div class="modal-ov" id="inq-pick-modal">
+  <div class="modal-box" style="max-width:360px"><button class="modal-close" onclick="inqPickDone(null)"><i class="fas fa-times"></i></button>
+    <div id="inq-pick-title" style="font-weight:700;font-size:14px;margin-bottom:12px"></div>
+    <div id="inq-pick-opts" style="display:flex;flex-direction:column;gap:8px"></div>
   </div>
-
-  <!-- Template create/edit form -->
-  <div id="wa-tmpl-form" style="display:none;margin-bottom:16px">
-    <div class="card"><div class="card-hd emerald"><div class="card-hd-t"><i class="fas fa-file-alt"></i><span id="wa-tmpl-form-title">New Template</span></div></div>
-    <div class="card-body">
-      <input type="hidden" id="wt-id">
-      <div class="fg">
-        <div class="fl"><label>Template Name *</label><input type="text" id="wt-name" placeholder="e.g. Diwali Offer"></div>
-        <div class="fl"><label>AiSensy Campaign Name *</label><input type="text" id="wt-campaign" placeholder="Exact campaign name from AiSensy dashboard"></div>
-      </div>
-      <div style="margin-top:10px">
-        <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:6px">TEMPLATE VARIABLES — in {{1}}, {{2}}... order, matching your approved AiSensy template</label>
-        <div id="wt-params"></div>
-        <button class="btn btn-ghost btn-sm" onclick="addWtParamRow()" style="margin-top:6px"><i class="fas fa-plus"></i>Add Variable</button>
-      </div>
-      <div style="display:flex;gap:8px;margin-top:14px">
-        <button class="btn btn-emerald" onclick="saveWaTemplate()"><i class="fas fa-save"></i>Save Template</button>
-        <button class="btn btn-ghost" onclick="v('wa-tmpl-form').style.display='none'">Cancel</button>
-      </div>
-    </div></div>
-  </div>
-
-  <div id="wa-tmpl-list" class="sg"></div>
 </div>
 
 <!-- ═══ INVOICE MODAL ═══ -->
@@ -1892,12 +1881,12 @@ table tbody tr:hover td{background:var(--bg2)}
     <button class="modal-close" onclick="v('pw-change-modal').classList.remove('show')"><i class="fas fa-times"></i></button>
     <div style="padding:24px">
       <div class="pw-title" style="font-family:'Cormorant Garamond',serif;font-size:20px;font-weight:600;color:var(--ink);margin-bottom:4px"><i class="fas fa-key" style="color:var(--gold)"></i> Change Passwords</div>
-      <p style="font-size:11px;color:var(--ink4);margin-bottom:16px">All passwords shown for reference. Change as needed.</p>
+      <p style="font-size:11px;color:var(--ink4);margin-bottom:16px">Type a new password only for the ones you want to change.</p>
       <div style="display:flex;flex-direction:column;gap:12px">
-        <div class="fl"><label><i class="fas fa-users-cog" style="color:var(--emerald)"></i>Staff Password</label><input type="text" id="pw-staff" value="STAFF2024"></div>
-        <div class="fl"><label><i class="fas fa-chart-bar" style="color:var(--amber)"></i>Revenue Password</label><input type="text" id="pw-revenue" value="REV@786"></div>
-        <div class="fl"><label><i class="fas fa-chart-pie" style="color:var(--gold)"></i>Reports Password</label><input type="text" id="pw-reports" value="RPT#2024"></div>
-        <div class="fl"><label><i class="fas fa-clipboard-check" style="color:var(--teal)"></i>Attendance PIN</label><input type="text" id="pw-att" value="ATT123"></div>
+        <div class="fl"><label><i class="fas fa-users-cog" style="color:var(--emerald)"></i>Staff Password</label><input type="text" id="pw-staff" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
+        <div class="fl"><label><i class="fas fa-chart-bar" style="color:var(--amber)"></i>Revenue Password</label><input type="text" id="pw-revenue" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
+        <div class="fl"><label><i class="fas fa-chart-pie" style="color:var(--gold)"></i>Reports Password</label><input type="text" id="pw-reports" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
+        <div class="fl"><label><i class="fas fa-clipboard-check" style="color:var(--teal)"></i>Attendance PIN</label><input type="text" id="pw-att" value="" placeholder="Leave empty to keep" autocomplete="off"></div>
       </div>
       <div class="ar"><button class="btn btn-gold" onclick="savePwChanges()"><i class="fas fa-save"></i>Save Changes</button></div>
     </div>
@@ -2017,7 +2006,6 @@ table tbody tr:hover td{background:var(--bg2)}
 // CORE DB & UTILS
 // ════════════════════════════════
 const DB={appts:[],bridal:[],entries:[],clients:[],staff:[],att:{},attTimes:{},inv:1001,lastEntry:null};
-let PASSWORDS={staff:"STAFF2024",revenue:"REV@786",reports:"RPT#2024",att:"ATT123"};
 const UNLOCKED={staff:false,revenue:false,reports:false,att:false};
 const fmt=n=>"₹"+Math.round(n).toLocaleString("en-IN");
 // 'HH:MM' (24-hour, straight from an <input type=time>) -> 'h:mm AM/PM'
@@ -2031,8 +2019,11 @@ function fmtTime12(t){
   h=h%12||12;
   return `${h}:${m} ${ampm}`;
 }
-const td=()=>new Date().toISOString().split("T")[0];
-const tM=()=>new Date().toISOString().slice(0,7);
+// Dates as YYYY-MM-DD from the browser's local calendar (toISOString() is UTC,
+// which is the previous day in India between midnight and 5:30 AM).
+const ymd=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+const td=()=>ymd(new Date());
+const tM=()=>td().slice(0,7);
 const tY=()=>new Date().getFullYear().toString();
 const MO=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const v=id=>document.getElementById(id);
@@ -2052,7 +2043,7 @@ function toggleDark(){
 // ════════════════════════════════
 // NAV & BREADCRUMB
 // ════════════════════════════════
-const PAGE_NAMES={dash:"Dashboard",appt:"Appointments",bridal:"Bridal Management",daily:"Daily Entry",clients:"Client CRM",inquiry:"Inquiry",broadcast:"WhatsApp Broadcast",staff:"Staff Management",revenue:"Revenue",reports:"Reports & Analytics"};
+const PAGE_NAMES={dash:"Dashboard",appt:"Appointments",bridal:"Bridal Management",daily:"Daily Entry",clients:"Client CRM",inquiry:"Inquiry",staff:"Staff Management",revenue:"Revenue",reports:"Reports & Analytics"};
 
 function go(btn,id){
   if(!id&&btn){id=btn;btn=null;}
@@ -2071,7 +2062,6 @@ function go(btn,id){
   if(id==="daily"){renderDailyView();updateStaffSels();}
   if(id==="clients")renderClients('');
   if(id==="inquiry")renderInquiries('');
-  if(id==="broadcast")renderWaTemplates();
 }
 
 function goPw(btn,id){
@@ -2095,9 +2085,15 @@ function goPw(btn,id){
 // ════════════════════════════════
 // PASSWORD
 // ════════════════════════════════
-function checkPw(id){
+// Section passwords are checked by the server (POST /auth/section-check);
+// the page no longer contains them.
+async function sectionPwOk(section,password){
+  const r=await apiCall('POST','/auth/section-check',{section,password});
+  return !!(r&&r.ok);
+}
+async function checkPw(id){
   const inp=v(id+"-pw");if(!inp)return;
-  if(inp.value===PASSWORDS[id]){
+  if(await sectionPwOk(id,inp.value)){
     UNLOCKED[id]=true;
     v(id+"-gate").style.display="none";
     v(id+"-content").style.display="block";
@@ -2112,9 +2108,9 @@ function checkPw(id){
     setTimeout(()=>err.style.display="none",3500);
   }
 }
-function checkAttPin(){
+async function checkAttPin(){
   const inp=v("att-pin");
-  if(inp.value===PASSWORDS.att){
+  if(await sectionPwOk('att',inp.value)){
     UNLOCKED.att=true;
     v("att-pw-gate").style.display="none";
     v("att-content").style.display="block";
@@ -2140,11 +2136,14 @@ function togglePwVis(inpId,btn){
   else{inp.type="password";btn.innerHTML='<i class="fas fa-eye"></i> Show password';}
 }
 function openPwChange(){v("pw-change-modal").classList.add("show");toggleProfile();}
-function savePwChanges(){
-  PASSWORDS.staff=v("pw-staff").value||PASSWORDS.staff;
-  PASSWORDS.revenue=v("pw-revenue").value||PASSWORDS.revenue;
-  PASSWORDS.reports=v("pw-reports").value||PASSWORDS.reports;
-  PASSWORDS.att=v("pw-att").value||PASSWORDS.att;
+async function savePwChanges(){
+  // Saved on the server (owner only), so the change survives a reload.
+  const ids={staff:"pw-staff",revenue:"pw-revenue",reports:"pw-reports",att:"pw-att"};
+  const body={};
+  for(const [k,id] of Object.entries(ids)){const val=v(id).value;if(val)body[k]=val;}
+  const r=await apiCall('POST','/auth/section-passwords',body);
+  if(!r)return;   // apiCall already showed the error (e.g. owner only)
+  Object.values(ids).forEach(id=>v(id).value="");
   v("pw-change-modal").classList.remove("show");
   toast('<i class="fas fa-check" style="color:var(--emerald)"></i> Passwords updated!',"var(--emerald)");
 }
@@ -2459,6 +2458,8 @@ function renderSelSvcs(){
 function removeSelSvc(i){
   const removed=selectedSvcs[i];
   selectedSvcs.splice(i,1);
+  // staff took the appointment advance off this bill: don't add it again
+  if(removed&&removed.isApptAdv)_apptAdvRemoved.add(removed.apptId);
   // If this was a split row, redistribute the original price across
   // whichever sibling rows are still left (or fully restore the one
   // that's left if it's down to a single row again).
@@ -2512,6 +2513,28 @@ let _staffCache=[];  // for daily entry dropdowns
 
 function isLoggedIn(){return!!_token;}
 
+// One refresh at a time. The server rotates the refresh token on every
+// refresh (the old one is revoked), so if several requests got a 401 at
+// once and each called /auth/refresh, only the first would succeed and the
+// rest would wrongly show the login box. They all wait on this one call.
+let _refreshing=null;
+function refreshAccessToken(){
+  if(!_refreshing){
+    _refreshing=(async()=>{
+      try{
+        const rr=await fetch(API+'/auth/refresh',{method:'POST',credentials:'include'});
+        if(!rr.ok)return false;
+        const rd=await rr.json();
+        _token=rd.access_token;_role=rd.role;_uname=rd.name;
+        localStorage.setItem('sn_token',_token);localStorage.setItem('sn_role',_role);localStorage.setItem('sn_name',_uname);
+        return true;
+      }catch(e){return false;}
+      finally{_refreshing=null;}
+    })();
+  }
+  return _refreshing;
+}
+
 async function apiCall(method,path,body=null){
   const hdrs={'Content-Type':'application/json'};
   if(_token)hdrs['Authorization']=`Bearer ${_token}`;
@@ -2519,11 +2542,9 @@ async function apiCall(method,path,body=null){
   if(body)opts.body=JSON.stringify(body);
   let resp=await fetch(API+path,opts);
   if(resp.status===401){
-    const rr=await fetch(API+'/auth/refresh',{method:'POST',credentials:'include'});
-    if(rr.ok){
-      const rd=await rr.json();
-      _token=rd.access_token;_role=rd.role;_uname=rd.name;
-      localStorage.setItem('sn_token',_token);localStorage.setItem('sn_role',_role);localStorage.setItem('sn_name',_uname);
+    // A 401 means the server rejected the key before doing anything, so
+    // repeating the request once with a fresh key cannot double-save.
+    if(await refreshAccessToken()){
       hdrs['Authorization']=`Bearer ${_token}`;
       resp=await fetch(API+path,{method,headers:hdrs,credentials:'include',body:body?JSON.stringify(body):undefined});
     }else{showLoginModal();return null;}
@@ -2619,21 +2640,43 @@ function applyRole(){
 // ═══════════════════════════════════════════════════════════════
 // APPOINTMENTS
 // ═══════════════════════════════════════════════════════════════
-async function saveAppt(){
+// The staff picked in the form: name and staff id (Q4).
+function apptStaff(){
+  const sel=v('a-staff');const o=sel?.options[sel.selectedIndex];
+  return {name:sel?.value||null,id:o?.dataset?.id?parseInt(o.dataset.id):null};
+}
+function time12(t){
+  const m=/^(\d{1,2}):(\d{2})/.exec(t||'');if(!m)return t||'';
+  const h=+m[1];return `${h%12||12}:${m[2]} ${h<12?'AM':'PM'}`;
+}
+// Owner wants a warning only: same staff, same date and time already booked.
+async function apptClashOk(date,time,staff,selfId){
+  if(!date||!time||!staff.name)return true;
+  const rows=await apiCall('GET',`/appointments?appt_date=${encodeURIComponent(date)}`);
+  const clash=(rows||[]).find(a=>a.id!==selfId&&a.status!=='Cancelled'&&String(a.appt_time||'').slice(0,5)===time.slice(0,5)
+    &&(staff.id&&a.staff_id?a.staff_id===staff.id:a.staff_name===staff.name));
+  return !clash||confirm(`${staff.name} already has an appointment at ${time12(time)}. Save anyway?`);
+}
+function saveAppt(){return withSaveLock('appt',v('appt-save-btn'),_saveAppt);}
+async function _saveAppt(){
   const nm=v('a-name').value.trim();if(!nm){toast('Enter client name','var(--rose)');return;}
+  const st=apptStaff(),date=v('a-date').value||null,time=v('a-time').value||null;
+  if(!await apptClashOk(date,time,st,null))return;
   const r=await apiCall('POST','/appointments',{
     client_name:nm,phone:v('a-phone').value||null,
-    service:v('a-svc').value||null,appt_date:v('a-date').value||null,
-    appt_time:v('a-time').value||null,staff_name:v('a-staff').value||null,
-    advance:parseFloat(v('a-adv').value)||0,
+    service:v('a-svc').value||null,appt_date:date,
+    appt_time:time,staff_name:st.name,staff_id:st.id,
+    advance:parseFloat(v('a-adv').value)||0,advance_pay_method:v('a-adv-pay')?.value||'Cash',
     status:v('a-status')?.value||'Confirmed',notes:v('a-notes')?.value||null
   });
   if(!r)return;
   toast('<i class="fas fa-calendar-check" style="color:var(--emerald)"></i> Appointment saved!','var(--emerald)');
+  inqAfterSave('Appointment',r,'#'+r.id,nm,v('a-phone').value);
   clearAppt();renderApptTbl();updateDash();
 }
 function clearAppt(){
   ['a-name','a-phone','a-svc','a-time','a-adv'].forEach(id=>{const el=v(id);if(el)el.value='';});
+  const ap=v('a-adv-pay');if(ap)ap.value='Cash';
   v('a-date').value=td();
   const ss=v('a-status');if(ss)ss.value='Confirmed';
 }
@@ -2642,6 +2685,8 @@ async function updApptStatus(id,status){
   const r=await apiCall('PATCH',`/appointments/${id}/status?status=${encodeURIComponent(status)}`);
   if(r){toast(`Status → ${status}`,'var(--teal)');renderApptTbl();}
 }
+// "2026-12-23" (or with a time) -> "23/12/2026"
+function ddmmyyyy(d){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(d||''));return m?`${m[3]}/${m[2]}/${m[1]}`:(d||'');}
 async function renderApptTbl(){
   const tb=v('a-tbody');if(!tb)return;
   tb.innerHTML='<tr><td colspan="10" style="text-align:center;padding:20px"><i class="fas fa-spinner fa-spin"></i></td></tr>';
@@ -2651,7 +2696,7 @@ async function renderApptTbl(){
   const fsort=v('a-fsort')?.value||'date_desc';
   const fmonth=v('a-fmonth')?.value||'';
 
-  let path='/appointments?limit=500';
+  let path='/appointments?x=1';
   if(srch)path+=`&search=${encodeURIComponent(srch)}`;
   if(fstt)path+=`&status=${encodeURIComponent(fstt)}`;
 
@@ -2712,7 +2757,8 @@ async function renderApptTbl(){
       </td>
     </tr>`;
 
-    Object.entries(dates).sort((a,b)=>a[0]>b[0]?1:-1).forEach(([dKey,appts])=>{
+    // Days inside each month: newest first (oldest first only when that sort is chosen)
+    Object.entries(dates).sort((a,b)=>fsort==='date_asc'?(a[0]>b[0]?1:-1):(a[0]<b[0]?1:-1)).forEach(([dKey,appts])=>{
       const dLabel=dKey!=='No Date'?new Date(dKey+'T00:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'}):'No Date';
       html_rows+=`<tr class="am-${mLabel.replace(/\s/g,'_')}" style="background:var(--surface)">
         <td colspan="10" style="padding:5px 14px 5px 28px;border-top:1px solid var(--border)">
@@ -2726,7 +2772,7 @@ async function renderApptTbl(){
           <td style="padding:7px 14px 7px 32px"><b>${a.client_name}</b></td>
           <td style="font-size:11px">${a.phone||'—'}</td>
           <td style="font-size:11px">${a.service||'—'}</td>
-          <td style="font-size:11px">${a.appt_date||'—'}</td>
+          <td style="font-size:11px">${ddmmyyyy(a.appt_date)||'—'}</td>
           <td style="font-size:11px">${a.appt_time||'—'}</td>
           <td style="font-size:11px">${a.staff_name||'—'}</td>
           <td style="font-size:11px">${fmt(a.advance||0)}</td>
@@ -2737,9 +2783,9 @@ async function renderApptTbl(){
               <option value="">Change</option>
               ${['Confirmed','Pending','Completed','Cancelled'].map(s=>`<option value="${s}">${s}</option>`).join('')}
             </select>
-            ${a.phone?`<button onclick="sendWaAppt('${a.phone}','${a.client_name}','${a.service||''}','${a.appt_date||''}','${a.appt_time||''}')" style="background:none;border:none;cursor:pointer;font-size:15px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
+            ${a.phone?`<button onclick="sendWaAppt(${jsq(a.phone)},${jsq(a.client_name)},${jsq(a.service||'')},${jsq(a.appt_date||'')},${jsq(a.appt_time||'')})" style="background:none;border:none;cursor:pointer;font-size:15px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
           <button onclick="editAppt(${a.id})" style="background:var(--teal);color:#fff;border:none;border-radius:4px;padding:3px 7px;cursor:pointer;font-size:10px" title="Edit"><i class="fas fa-edit"></i></button>
-            <button onclick="deleteAppt(${a.id},'${a.client_name}')" style="background:var(--rose);color:#fff;border:none;border-radius:4px;padding:3px 7px;cursor:pointer;font-size:10px" title="Delete"><i class="fas fa-trash"></i></button>
+            <button onclick="deleteAppt(${a.id},${jsq(a.client_name)})" style="background:var(--rose);color:#fff;border:none;border-radius:4px;padding:3px 7px;cursor:pointer;font-size:10px" title="Delete"><i class="fas fa-trash"></i></button>
           </td>
         </tr>`;
       });
@@ -2768,18 +2814,21 @@ async function editAppt(id){
         svc.selectedIndex=i;found=true;break;
       }
     }
-    if(!found){svc.value='';}
+    if(!found&&a.service){svc.add(new Option(a.service,a.service,true,true));}
+    else if(!found){svc.value='';}
   }
-  v('a-date').value=a.appt_date||'';
+  v('a-date').value=String(a.appt_date||'').slice(0,10);
   v('a-time').value=a.appt_time||'';
   // Set staff select
   const staff=v('a-staff');
   if(staff){
     let found=false;
     for(let i=0;i<staff.options.length;i++){
-      if(staff.options[i].text===a.staff_name){staff.selectedIndex=i;found=true;break;}
+      const o=staff.options[i];
+      if((a.staff_id&&String(o.dataset?.id)===String(a.staff_id))||o.text===a.staff_name){staff.selectedIndex=i;found=true;break;}
     }
-    if(!found)staff.value='';
+    if(!found&&a.staff_name){const o=new Option(a.staff_name,a.staff_name,true,true);if(a.staff_id)o.dataset.id=a.staff_id;staff.add(o);}
+    else if(!found)staff.value='';
   }
   v('a-adv').value=a.advance||0;
   const ns=v('a-notes');if(ns)ns.value=a.notes||'';
@@ -2794,16 +2843,20 @@ async function editAppt(id){
   toast('Form loaded — edit and click Update Appointment','var(--teal)');
 }
 
-async function updateAppt(id){
+function updateAppt(id){return withSaveLock('appt',v('appt-save-btn'),()=>_updateAppt(id));}
+async function _updateAppt(id){
   const nm=v('a-name').value.trim();if(!nm){toast('Enter client name','var(--rose)');return;}
+  const st=apptStaff(),date=v('a-date').value||null,time=v('a-time').value||null;
+  if(!await apptClashOk(date,time,st,id))return;
   const r=await apiCall('PATCH',`/appointments/${id}`,{
     client_name:nm,
     phone:v('a-phone').value||null,
     service:v('a-svc').value||null,
-    appt_date:v('a-date').value||null,
-    appt_time:v('a-time').value||null,
-    staff_name:v('a-staff').value||null,
+    appt_date:date,   // YYYY-MM-DD from the date box; the server reads it with that format
+    appt_time:time,
+    staff_name:st.name,staff_id:st.id,
     advance:parseFloat(v('a-adv').value)||0,
+    advance_pay_method:v('a-adv-pay')?.value||'Cash',
     status:v('a-status')?.value||'Confirmed',
     notes:v('a-notes')?.value||null
   });
@@ -2879,6 +2932,7 @@ async function editEntry(id){
         <select id="ee-pay" onchange="eeToggleSplit()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
           <option ${(e.pay_method||'Cash')==='Cash'?'selected':''}>Cash</option>
           <option ${e.pay_method==='UPI'?'selected':''}>UPI</option>
+          <option ${e.pay_method==='GPay/UPI'?'selected':''}>GPay/UPI</option>
           <option ${e.pay_method==='Card'?'selected':''}>Card</option>
           <option ${(e.pay_method||'').startsWith('Split')?'selected':''}>Split</option>
         </select></div>
@@ -3046,7 +3100,8 @@ function eeRemoveRow(i){
   eeCalc();
 }
 
-async function saveEntryEdit(id){
+function saveEntryEdit(id){return withSaveLock('ee',document.querySelector('[onclick^="saveEntryEdit("]'),()=>_saveEntryEdit(id));}
+async function _saveEntryEdit(id){
   // Collect all service rows
   const tbody=document.getElementById('ee-svc-tbody');
   const items=[];
@@ -3083,6 +3138,11 @@ async function saveEntryEdit(id){
     }
     return pm;
   })();
+  if(payMethod.startsWith('Split|')){
+    const a=parseSplitPay(payMethod,0);
+    if(Math.abs(a.cash+a.upi+a.card-net)>0.009&&!confirm("Amounts don't match the bill. Save anyway?"))return;
+  }
+  if((v('ee-date')?.value||'')>td()&&!confirm('This date is in the future. Are you sure?'))return;
   const r=await apiCall('PATCH',`/entries/${id}`,{
     client_name:v('ee-name')?.value?.trim()||'',
     phone:v('ee-phone')?.value?.trim()||null,
@@ -3138,7 +3198,8 @@ function sendWaAppt(phone,name,svc,date,time){
 // ═══════════════════════════════════════════════════════════════
 // CLIENTS
 // ═══════════════════════════════════════════════════════════════
-async function saveClient(){
+function saveClient(){return withSaveLock('cl',v('cl-save-btn'),_saveClient);}
+async function _saveClient(){
   const nm=v('cl-n').value.trim();if(!nm){toast('Enter name','var(--rose)');return;}
   const r=await apiCall('POST','/clients',{
     name:nm,phone:v('cl-ph').value||null,
@@ -3152,7 +3213,8 @@ async function saveClient(){
   renderClients('');
 }
 
-async function saveExclusiveMember(){
+function saveExclusiveMember(){return withSaveLock('em',document.querySelector('[onclick="saveExclusiveMember()"]'),_saveExclusiveMember);}
+async function _saveExclusiveMember(){
   const nm=v('em-name').value.trim();
   const ph=v('em-phone').value.trim();
   if(!nm){toast('Enter client name','var(--rose)');return;}
@@ -3160,66 +3222,27 @@ async function saveExclusiveMember(){
   const payMethod=v('em-pay')?.value||'Cash';
   const fee=parseFloat(v('em-fee')?.value||1000);
 
-  // Step 1: Create client — if phone exists find them
-  const _bday=(v('em-dob')?.value||'').trim()||null;
-  const _ann=(v('em-ann')?.value||'').trim()||null;
-  const _pstaff=(v('em-pstaff')?.value||'').trim()||null;
-  const _prefs=(v('em-notes')?.value||'').trim()||null;
-  const _gender=(v('em-gender')?.value||'').trim()||null;
-  const _addr=(v('em-addr')?.value||'').trim()||null;
-  let client=await apiCall('POST','/clients',{
-    name:nm,phone:ph,birthday:_bday,anniversary:_ann,
-    preferred_staff:_pstaff,preferences:_prefs,
-    client_type:'Exclusive',gender:_gender,address:_addr
-  });
-  if(!client){
-    // Phone already exists — look up and update
-    client=await apiCall('GET',`/clients/lookup?phone=${encodeURIComponent(ph)}`);
-    if(client){
-      await apiCall('PUT',`/clients/${client.id}`,{
-        name:nm,birthday:_bday,anniversary:_ann,
-        preferred_staff:_pstaff,preferences:_prefs,
-        gender:_gender,address:_addr
-      });
-      toast('Client found — updating details and enrolling membership...','var(--sky)');
-    }
-  }
-  if(!client){toast('Could not save client. Please check the details.','var(--rose)');return;}
-  // Check if already has active membership
-  const existingMem=await apiCall('GET',`/clients/${client.id}/membership`);
-  if(existingMem&&existingMem.length&&existingMem[0].status==='Active'){
-    toast('This client already has an active membership! ID: '+existingMem[0].membership_id,'var(--amber)');
-    renderClients('');return;
-  }
-
-  // Step 2: Enroll membership — starts with 20 gift points only; points
-  // accrue from visits after the join date, not before
+  // One save for the client (found by phone, else created), the membership
+  // and its fee bill: all or nothing. The fee bill is dated today; the
+  // membership start date stays what was chosen here.
   const startDate=(v('em-start')?.value||'').trim()||td();
   const expiryDate=(v('em-expiry')?.value||'').trim()||null;
   const midOverride=(v('em-mid')?.value||'').trim()||null;
-  const mem=await apiCall('POST',`/clients/${client.id}/membership`,{
-    fee_paid:fee,start_date:startDate,expiry_date:expiryDate,membership_id:midOverride
+  const mem=await apiCall('POST','/clients/enrol',{
+    name:nm,phone:ph,
+    birthday:(v('em-dob')?.value||'').trim()||null,
+    anniversary:(v('em-ann')?.value||'').trim()||null,
+    preferred_staff:(v('em-pstaff')?.value||'').trim()||null,
+    preferences:(v('em-notes')?.value||'').trim()||null,
+    gender:(v('em-gender')?.value||'').trim()||null,
+    address:(v('em-addr')?.value||'').trim()||null,
+    fee_paid:fee,start_date:startDate,expiry_date:expiryDate,membership_id:midOverride,pay_method:payMethod
   });
-  if(!mem){
-    const existMems2=await apiCall('GET',`/clients/${client.id}/membership`);
-    if(existMems2&&existMems2.length&&existMems2[0].status==='Active'){
-      toast('<i class="fas fa-crown" style="color:var(--gold)"></i> '+nm+' already has Membership ID: '+existMems2[0].membership_id,'var(--gold)');
-    }
-    // else: apiCall already showed the real server error above — don't overwrite it
+  if(!mem)return;  // apiCall showed the server's message; nothing was saved
+  if(mem.already_active){
+    toast('This client already has an active membership! ID: '+mem.membership_id,'var(--amber)');
     _crmActiveType='Exclusive';renderClients('');return;
   }
-
-  // Step 4: Auto Daily Entry for membership fee
-  await apiCall('POST','/entries',{
-    client_name:nm+' (Membership - '+mem.membership_id+')',
-    phone:ph,
-    entry_date:startDate,
-    visit_type:'Membership',
-    items:[{service_name:'Saundarya Exclusive Membership',price:fee,qty:1,line_total:fee,staff_id:null,staff_name:null}],
-    discount:0,
-    pay_method:payMethod,
-    remarks:'Membership ID: '+mem.membership_id
-  });
 
   toast(`<i class="fas fa-crown" style="color:var(--gold)"></i> ${nm} enrolled as ⭐ Exclusive Member! ID: ${mem.membership_id}`,'var(--gold)');
   // Clear form
@@ -3254,10 +3277,10 @@ function showCfRegular(){
 function autoSetExpiry(){
   const start=v('em-start')?.value;
   if(!start)return;
-  const d=new Date(start);
+  const d=new Date(start+'T00:00'); // local midnight, not UTC
   d.setFullYear(d.getFullYear()+1);
   const exp=v('em-expiry');
-  if(exp)exp.value=d.toISOString().split('T')[0];
+  if(exp)exp.value=ymd(d);
 }
 
 async function showCfExclusive(){
@@ -3272,7 +3295,7 @@ async function showCfExclusive(){
   const emExp=v('em-expiry');
   if(emExp&&!emExp.value){
     const d=new Date();d.setFullYear(d.getFullYear()+1);
-    emExp.value=d.toISOString().split('T')[0];
+    emExp.value=ymd(d);
   }
   // Pre-fill the suggested next Membership ID — still fully editable
   // before saving, this is just the default.
@@ -3282,12 +3305,28 @@ async function showCfExclusive(){
     if(suggestion?.membership_id)emMid.value=suggestion.membership_id;
   }
 }
-async function renderClients(s){
+// A value as a JavaScript string inside an onclick="..." attribute: any
+// name works (D'Souza, quotes, &), nothing breaks out of the attribute.
+// Text shown inside HTML (names, services typed by staff)
+function esc(x){return String(x??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function jsq(x){return JSON.stringify(String(x??'')).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');}
+
+// Client list in pages of CL_PAGE (same columns, tabs and search).
+const CL_PAGE=200;
+let _clPage=1,_clSearch='',_clReq=0;
+async function renderClients(s,page){
   const tb=v('cl-tbody');if(!tb)return;
+  _clSearch=s||'';_clPage=page||1;
+  const req=++_clReq;
   // Build URL with tab filter
-  let url=`/clients?limit=200${s?'&search='+encodeURIComponent(s):''}`;
-  if(_crmActiveType&&_crmActiveType!=='all') url+=`&client_type=${encodeURIComponent(_crmActiveType)}`;
-  const rows=await apiCall('GET',url);
+  let q=`${s?'&search='+encodeURIComponent(s):''}`;
+  if(_crmActiveType&&_crmActiveType!=='all') q+=`&client_type=${encodeURIComponent(_crmActiveType)}`;
+  const [rows,cnt]=await Promise.all([
+    apiCall('GET',`/clients?limit=${CL_PAGE}&skip=${(_clPage-1)*CL_PAGE}${q}`),
+    apiCall('GET',`/clients/count?x=1${q}`)
+  ]);
+  if(req!==_clReq)return;  // a newer search/page/tab already took over
+  renderClPager(cnt?cnt.total:null);
   if(!rows){tb.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--rose);padding:20px">Failed</td></tr>';return;}
   if(!rows.length){tb.innerHTML=`<tr><td colspan="11" style="text-align:center;color:var(--ink4);padding:20px">No ${_crmActiveType&&_crmActiveType!=='all'?_crmActiveType+' ':''} clients found</td></tr>`;return;}
   const tg={'VIP':'p-bk','Regular':'p-nd','New':'p-lt','Bridal':'p-wa'};
@@ -3297,19 +3336,34 @@ async function renderClients(s){
     <td>${c.visit_count||c.visits||0}</td><td>${fmt(c.total_spent||0)}</td>
     <td>${c.preferred_staff||'—'}</td><td>${c.preferences||'—'}</td>
     <td style="white-space:nowrap">
-      ${c.phone?`<button onclick="sendWaClient(${c.id},'${c.name}')" style="background:none;border:none;cursor:pointer;font-size:15px" title="WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
+      ${c.phone?`<button onclick="sendWaClient(${c.id},${jsq(c.name)})" style="background:none;border:none;cursor:pointer;font-size:15px" title="WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
       <div style="position:relative;display:inline-block">
         <button onclick="toggleRowMenu('cr-menu-${c.id}')" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;font-weight:700;color:var(--ink3)">⋮</button>
         <div id="cr-menu-${c.id}" class="row-dropdown-menu" style="display:none;position:absolute;right:0;top:110%;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:99;min-width:150px;overflow:hidden">
           <div onclick="showClientProfile(${c.id});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-eye" style="width:14px;color:var(--sky)"></i> View Profile</div>
           <div onclick="editClient(${c.id});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-edit" style="width:14px;color:var(--teal)"></i> Edit</div>
           ${c.client_type==='Exclusive'?`<div onclick="showMemberProfile(${c.id});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-crown" style="width:14px;color:var(--gold)"></i> Membership</div>`:''}
-          ${(c.client_type==='Regular'||c.client_type==='New')?`<div onclick="giveMembership(${c.id},'${c.name.replace(/'/g,'')}');toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-crown" style="width:14px;color:var(--amber)"></i> Give Membership</div>`:''}
-          <div onclick="deleteClient(${c.id},'${c.name}');toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
+          ${(c.client_type==='Regular'||c.client_type==='New')?`<div onclick="giveMembership(${c.id},${jsq(c.name)});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-crown" style="width:14px;color:var(--amber)"></i> Give Membership</div>`:''}
+          <div onclick="deleteClient(${c.id},${jsq(c.name)});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
         </div>
       </div>
     </td>
   </tr>`).join('');
+}
+// Page buttons under the client list: 1 2 3 … (first, last and the pages
+// around the current one), with Prev / Next.
+function renderClPager(total){
+  const pg=v('cl-pager');if(!pg)return;
+  const pages=total?Math.ceil(total/CL_PAGE):1;
+  if(!total||pages<=1){pg.style.display='none';pg.innerHTML='';return;}
+  const btn=(n,label,on,dis)=>`<button ${dis?'disabled':''} onclick="renderClients(_clSearch,${n})" style="min-width:28px;padding:3px 8px;border-radius:5px;border:1px solid var(--border);cursor:${dis?'default':'pointer'};font-size:11px;background:${on?'var(--sky)':'var(--surface)'};color:${on?'#fff':'var(--ink2)'};opacity:${dis?.5:1}">${label}</button>`;
+  const show=new Set([1,pages,_clPage-1,_clPage,_clPage+1].filter(n=>n>=1&&n<=pages));
+  let html=btn(_clPage-1,'‹ Prev',false,_clPage<=1),last=0;
+  [...show].sort((a,b)=>a-b).forEach(n=>{if(n-last>1)html+='<span style="color:var(--ink4)">…</span>';html+=btn(n,n,n===_clPage,false);last=n;});
+  html+=btn(_clPage+1,'Next ›',false,_clPage>=pages);
+  const from=(_clPage-1)*CL_PAGE+1,to=Math.min(total,_clPage*CL_PAGE);
+  html+=`<span style="margin-left:8px;color:var(--ink3)">${from}–${to} of ${total}</span>`;
+  pg.innerHTML=html;pg.style.display='flex';
 }
 function openWaModal(phone,name,defaultMsg,invoiceUrl,pdfPath,pdfName){
   const modal=v('inv-modal');if(!modal)return;
@@ -3378,240 +3432,6 @@ async function sendWaClient(clientId,name){
   if(!r)return;
   if(r.success)toast('<i class="fas fa-check"></i> WhatsApp sent to '+name,'var(--emerald)');
   else toast('WhatsApp send failed: '+(r.error||'Unknown error'),'var(--rose)');
-}
-
-// ═══════════════════════════════════════════════════════════════
-// WHATSAPP BROADCAST TEMPLATES
-// One AiSensy-approved campaign per template; "Send Broadcast" fans it out
-// to All clients / a tag / a hand-picked list in one click.
-// ═══════════════════════════════════════════════════════════════
-let _waTemplates=[];
-
-async function renderWaTemplates(){
-  const list=await apiCall('GET','/wa-templates');
-  _waTemplates=list||[];
-  const box=v('wa-tmpl-list');if(!box)return;
-  if(!_waTemplates.length){
-    box.innerHTML='<div style="color:var(--ink4);font-size:12px;grid-column:1/-1">No templates yet — click "New Template" to add one (needs an AiSensy-approved campaign first).</div>';
-    return;
-  }
-  box.innerHTML=_waTemplates.map(t=>{
-    const params=(t.params||[]).map(p=>`<span style="background:var(--bg2);border-radius:4px;padding:2px 6px;font-size:10px;margin-right:4px;display:inline-block;margin-bottom:4px">${p.label||'?'}${p.type==='client_name'||p.type==='phone'?' (auto)':''}</span>`).join('');
-    return `<div class="card">
-      <div class="card-body">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start">
-          <div style="font-weight:700;font-size:13px;color:var(--ink)"><i class="fab fa-whatsapp" style="color:#128C7E"></i> ${t.name}</div>
-          <div style="display:flex;gap:6px">
-            <button onclick="openWaTemplateForm(${t.id})" style="background:none;border:none;cursor:pointer;color:var(--ink3)" title="Edit"><i class="fas fa-pen"></i></button>
-            <button onclick="deleteWaTemplate(${t.id})" style="background:none;border:none;cursor:pointer;color:var(--rose)" title="Delete"><i class="fas fa-trash"></i></button>
-          </div>
-        </div>
-        <div style="font-size:11px;color:var(--ink3);margin:4px 0">Campaign: ${t.campaign_name}</div>
-        <div style="margin:8px 0">${params||'<span style="color:var(--ink4);font-size:11px">No variables</span>'}</div>
-        <button class="btn btn-emerald btn-sm" onclick="openWaBroadcastModal(${t.id})" style="width:100%"><i class="fas fa-paper-plane"></i> Send Broadcast</button>
-      </div>
-    </div>`;
-  }).join('');
-}
-
-function openWaTemplateForm(id){
-  const form=v('wa-tmpl-form');form.style.display='block';
-  v('wt-id').value=id||'';
-  const t=id?_waTemplates.find(x=>x.id===id):null;
-  v('wa-tmpl-form-title').textContent=t?'Edit Template':'New Template';
-  v('wt-name').value=t?t.name:'';
-  v('wt-campaign').value=t?t.campaign_name:'';
-  v('wt-params').innerHTML='';
-  (t&&t.params&&t.params.length?t.params:[{label:'Client Name',type:'client_name'}]).forEach(p=>addWtParamRow(p.label,p.type));
-  form.scrollIntoView({behavior:'smooth'});
-}
-
-function addWtParamRow(label,type){
-  const box=v('wt-params');
-  const row=document.createElement('div');
-  row.style.cssText='display:flex;gap:8px;margin-bottom:6px;align-items:center';
-  row.innerHTML=`<input type="text" class="wt-param-label" placeholder="Variable label e.g. Offer Text" value="${(label||'').replace(/"/g,'&quot;')}" style="flex:1;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;background:var(--surface)">
-    <select class="wt-param-type" style="border:1px solid var(--border);border-radius:6px;padding:6px;font-size:12px;background:var(--surface)">
-      <option value="static" ${type==='static'?'selected':''}>Typed each send</option>
-      <option value="client_name" ${type==='client_name'?'selected':''}>Client's Name (auto)</option>
-      <option value="phone" ${type==='phone'?'selected':''}>Client's Phone (auto)</option>
-    </select>
-    <button onclick="this.parentElement.remove()" style="background:none;border:none;cursor:pointer;color:var(--rose)"><i class="fas fa-times"></i></button>`;
-  box.appendChild(row);
-}
-
-async function saveWaTemplate(){
-  const id=v('wt-id').value;
-  const name=v('wt-name').value.trim();
-  const campaign=v('wt-campaign').value.trim();
-  if(!name||!campaign){toast('Enter template name and campaign name','var(--rose)');return;}
-  const params=[...document.querySelectorAll('#wt-params > div')].map(row=>({
-    label:row.querySelector('.wt-param-label').value.trim(),
-    type:row.querySelector('.wt-param-type').value
-  })).filter(p=>p.label);
-  const body={name,campaign_name:campaign,params};
-  const r=id?await apiCall('PUT',`/wa-templates/${id}`,body):await apiCall('POST','/wa-templates',body);
-  if(r){
-    toast('<i class="fas fa-check"></i> Template saved','var(--emerald)');
-    v('wa-tmpl-form').style.display='none';
-    renderWaTemplates();
-  }
-}
-
-async function deleteWaTemplate(id){
-  if(!confirm('Delete this template?'))return;
-  const r=await apiCall('DELETE',`/wa-templates/${id}`);
-  if(r){toast('Template deleted','var(--rose)');renderWaTemplates();}
-}
-
-// ── broadcast composer ────────────────────────────────────────────
-let _waBcastTemplate=null;
-let _waBcastAudience='all';
-let _waBcastPicked=new Set();
-let _waAllClientsCache=null;
-
-async function openWaBroadcastModal(templateId){
-  _waBcastTemplate=_waTemplates.find(t=>t.id===templateId);
-  if(!_waBcastTemplate)return;
-  _waBcastAudience='all';_waBcastPicked=new Set();
-  const modal=v('inv-modal');if(!modal)return;
-  const staticParams=(_waBcastTemplate.params||[]).filter(p=>p.type==='static');
-  const staticInputs=staticParams.map(p=>`
-    <div class="fl"><label>${p.label}</label><input type="text" class="wb-static" data-label="${p.label.replace(/"/g,'&quot;')}" placeholder="${p.label}"></div>
-  `).join('');
-  modal.innerHTML=`<div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
-  <div style="background:var(--surface);border-radius:var(--r12);padding:24px;width:520px;max-width:95vw;max-height:88vh;overflow:auto;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
-    <div style="font-size:15px;font-weight:700;color:var(--ink);margin-bottom:4px"><i class="fab fa-whatsapp" style="color:#128C7E"></i> Send "${_waBcastTemplate.name}"</div>
-    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">Campaign: ${_waBcastTemplate.campaign_name}</div>
-    ${staticInputs?`<div style="margin-bottom:14px">${staticInputs}</div>`:''}
-    <div style="margin-bottom:10px">
-      <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:6px">SEND TO</label>
-      <div style="display:flex;gap:6px;margin-bottom:8px">
-        <button type="button" class="btn btn-sm wb-aud-btn" data-aud="all" onclick="setWbAudience('all')">All Clients</button>
-        <button type="button" class="btn btn-sm btn-ghost wb-aud-btn" data-aud="tag" onclick="setWbAudience('tag')">By Tag</button>
-        <button type="button" class="btn btn-sm btn-ghost wb-aud-btn" data-aud="manual" onclick="setWbAudience('manual')">Pick Clients</button>
-      </div>
-      <div id="wb-audience-body"></div>
-    </div>
-    <div id="wb-count" style="font-size:12px;color:var(--ink3);margin:10px 0;font-weight:600"></div>
-    <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button class="btn btn-ghost" onclick="closeInvModal()">Cancel</button>
-      <button class="btn btn-emerald" onclick="sendWaBroadcast(this)"><i class="fas fa-paper-plane"></i> Send</button>
-    </div>
-  </div>`;
-  modal.style.display='flex';
-  renderWbAudienceBody();
-  updateWbCount();
-}
-
-function setWbAudience(aud){
-  _waBcastAudience=aud;
-  document.querySelectorAll('.wb-aud-btn').forEach(b=>{
-    if(b.dataset.aud===aud)b.classList.remove('btn-ghost');else b.classList.add('btn-ghost');
-  });
-  renderWbAudienceBody();
-  updateWbCount();
-}
-
-async function renderWbAudienceBody(){
-  const box=v('wb-audience-body');if(!box)return;
-  if(_waBcastAudience==='all'){
-    box.innerHTML='<div style="font-size:12px;color:var(--ink3)">Every client with a phone number on file.</div>';
-  }else if(_waBcastAudience==='tag'){
-    const clients=await getAllClientsCached();
-    const tags=[...new Set(clients.map(c=>c.tag).filter(Boolean))];
-    box.innerHTML=`<select id="wb-tag-sel" onchange="updateWbCount()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
-      ${tags.map(t=>`<option value="${t}">${t}</option>`).join('')}
-    </select>`;
-  }else{
-    const clients=await getAllClientsCached();
-    box.innerHTML=`<input type="text" placeholder="Search clients..." oninput="filterWbPickList(this.value)" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface);margin-bottom:6px">
-      <div id="wb-pick-list" style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px"></div>`;
-    renderWbPickList(clients,'');
-  }
-}
-
-function renderWbPickList(clients,search){
-  const box=v('wb-pick-list');if(!box)return;
-  const s=(search||'').toUpperCase();
-  const filtered=clients.filter(c=>!s||(c.name||'').toUpperCase().includes(s)||(c.phone||'').includes(s));
-  box.innerHTML=filtered.slice(0,300).map(c=>`
-    <label style="display:flex;align-items:center;gap:8px;padding:5px 4px;font-size:12px;cursor:pointer">
-      <input type="checkbox" ${_waBcastPicked.has(c.id)?'checked':''} onchange="toggleWbPick(${c.id},this.checked)">
-      ${c.name} <span style="color:var(--ink4)">${c.phone||''}</span>
-    </label>`).join('')||'<div style="color:var(--ink4);font-size:12px;padding:6px">No clients found</div>';
-}
-
-async function filterWbPickList(search){
-  const clients=await getAllClientsCached();
-  renderWbPickList(clients,search);
-}
-
-function toggleWbPick(id,checked){
-  if(checked)_waBcastPicked.add(id);else _waBcastPicked.delete(id);
-  updateWbCount();
-}
-
-async function getAllClientsCached(){
-  if(_waAllClientsCache)return _waAllClientsCache;
-  const r=await apiCall('GET','/clients?limit=500');
-  _waAllClientsCache=r||[];
-  return _waAllClientsCache;
-}
-
-async function updateWbCount(){
-  const box=v('wb-count');if(!box)return;
-  let body={audience:_waBcastAudience};
-  if(_waBcastAudience==='tag'){
-    const sel=v('wb-tag-sel');
-    body.tag=sel?sel.value:'';
-  }else if(_waBcastAudience==='manual'){
-    body.client_ids=[..._waBcastPicked];
-  }
-  const r=await apiCall('POST','/wa-templates/audience-preview',body);
-  box.textContent=r?`${r.count} client${r.count===1?'':'s'} will receive this message`:'';
-}
-
-async function sendWaBroadcast(btn){
-  if(!_waBcastTemplate)return;
-  const staticValues={};
-  document.querySelectorAll('.wb-static').forEach(inp=>{staticValues[inp.dataset.label]=inp.value;});
-  let body={audience:_waBcastAudience,static_values:staticValues};
-  if(_waBcastAudience==='tag'){
-    const sel=v('wb-tag-sel');
-    if(!sel||!sel.value){toast('Select a tag','var(--rose)');return;}
-    body.tag=sel.value;
-  }else if(_waBcastAudience==='manual'){
-    if(!_waBcastPicked.size){toast('Pick at least one client','var(--rose)');return;}
-    body.client_ids=[..._waBcastPicked];
-  }
-  if(!confirm('Send this WhatsApp message now? This cannot be undone.'))return;
-  if(btn){btn.disabled=true;btn.innerHTML='<i class="fas fa-spinner fa-spin"></i> Sending...';}
-  const r=await apiCall('POST',`/wa-templates/${_waBcastTemplate.id}/broadcast`,body);
-  if(btn){btn.disabled=false;btn.innerHTML='<i class="fas fa-paper-plane"></i> Send';}
-  if(r){
-    closeInvModal();
-    toast(`<i class="fas fa-check"></i> Sent ${r.sent}/${r.total}${r.failed?` (${r.failed} failed)`:''}`, r.failed?'var(--amber)':'var(--emerald)');
-  }
-}
-
-// ── send history ──────────────────────────────────────────────────
-async function openWaHistoryModal(){
-  const rows=await apiCall('GET','/wa-templates/broadcasts/history');
-  const modal=v('inv-modal');if(!modal)return;
-  modal.innerHTML=`<div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
-  <div style="background:var(--surface);border-radius:var(--r12);padding:24px;width:560px;max-width:95vw;max-height:80vh;overflow:auto;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
-    <div style="font-size:15px;font-weight:700;color:var(--ink);margin-bottom:14px"><i class="fas fa-history"></i> Broadcast History</div>
-    ${(rows&&rows.length)?rows.map(h=>`
-      <div style="border-bottom:1px solid var(--border);padding:8px 0;font-size:12px">
-        <div style="font-weight:600;color:var(--ink)">${h.template_name||''} <span style="color:var(--ink4);font-weight:400">→ ${h.audience_desc||''}</span></div>
-        <div style="color:var(--ink3)">${h.sent_count}/${h.total_count} sent${h.failed_count?`, ${h.failed_count} failed`:''} · ${h.created_at}</div>
-      </div>`).join(''):'<div style="color:var(--ink4);font-size:12px">No broadcasts sent yet</div>'}
-    <div style="display:flex;justify-content:flex-end;margin-top:14px">
-      <button class="btn btn-ghost" onclick="closeInvModal()">Close</button>
-    </div>
-  </div>`;
-  modal.style.display='flex';
 }
 
 async function editClient(id){
@@ -3713,7 +3533,7 @@ async function showClientProfile(clientId){
       </div>
     </div>
     <div style="display:flex;gap:6px">
-      ${c.phone?`<button onclick="openWaModal('${c.phone}','${c.name}','Hello ${c.name}! Thank you for visiting Saundarya Beauty Care. - Team Saundarya')" style="background:#128C7E;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px">WA</button>`:''}
+      ${c.phone?`<button onclick="openWaModal(${jsq(c.phone)},${jsq(c.name)},${jsq('Hello '+c.name+'! Thank you for visiting Saundarya Beauty Care. - Team Saundarya')})" style="background:#128C7E;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px">WA</button>`:''}
       ${c.phone?`<a href="tel:${c.phone}" style="background:var(--sky);color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px;text-decoration:none"><i class="fas fa-phone"></i></a>`:''}
       <button onclick="closeInvModal();editClient(${clientId})" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px"><i class="fas fa-edit"></i> Edit</button>
     </div>
@@ -3887,11 +3707,26 @@ function calcSplitTotal(){
   if(el)el.textContent=fmt(total);
 }
 
-async function saveDe(){
+// One save at a time: while a save is running its button is disabled and
+// further clicks are ignored; the button comes back when it finishes (or fails).
+const _saveLocks={};
+async function withSaveLock(key,btn,fn){
+  if(_saveLocks[key])return;
+  _saveLocks[key]=true;if(btn)btn.disabled=true;
+  try{return await fn();}
+  finally{_saveLocks[key]=false;if(btn)btn.disabled=false;}
+}
+function saveDe(){return withSaveLock('de',document.querySelector('[onclick="saveDe()"]'),_saveDe);}
+async function _saveDe(){
   const nm=v('de-n').value.trim();if(!nm){toast('Enter client name','var(--rose)');return;}
-  if(!selectedSvcs.length){toast('Select at least one service','var(--rose)');return;}
+  if(!selectedSvcs.filter(s=>!s.isApptAdv).length){toast('Select at least one service','var(--rose)');return;}
   const tot=selectedSvcs.reduce((a,s)=>a+(s.price||0)*(s.qty||1),0);
   const disc=parseFloat(v('de-disc').value)||0;
+  if((v('de-pay').value||'Cash')==='Split'){
+    const paid=(parseFloat(v('de-split-cash')?.value)||0)+(parseFloat(v('de-split-upi')?.value)||0)+(parseFloat(v('de-split-card')?.value)||0);
+    if(Math.abs(paid-Math.max(0,tot-disc))>0.009&&!confirm("Amounts don't match the bill. Save anyway?"))return;
+  }
+  if(v('de-dt').value>td()&&!confirm('This date is in the future. Are you sure?'))return;
   const items=selectedSvcs.map(s=>({
     service_name:s.name,price:s.price||0,qty:s.qty||1,
     staff_id:s.staffId||null,staff_name:s.staff||null,
@@ -3915,10 +3750,11 @@ async function saveDe(){
   });
   if(!r)return;
   toast(`<i class="fas fa-check-circle" style="color:var(--emerald)"></i> Saved — ${r.inv_no}`,'var(--emerald)');
+  inqAfterSave('Bill',r,r.inv_no,nm,v('de-ph').value);
   showInvoiceModal(r);clearDe();renderDailyView();updateDash();
 }
 function clearDe(){
-  selectedSvcs=[];
+  selectedSvcs=[];_apptAdvRemoved=new Set();
   ['de-n','de-ph','de-nv','de-rem','de-disc','de-split-cash','de-split-upi','de-split-card'].forEach(id=>{const el=v(id);if(el)el.value='';});
   const chip=v('de-client-chip');if(chip)chip.remove();
   const spw=v('split-pay-wrap');if(spw)spw.style.display='none';
@@ -3938,7 +3774,13 @@ function renderSelSvcs(){
   if(!selectedSvcs.length){wrap.classList.remove('show');return;}
   wrap.classList.add('show');
   const staffOpts=['<option value="">— Staff —</option>',..._staffCache.map(st=>`<option value="${st.id}">${st.name}</option>`)].join('');
-  tbody.innerHTML=selectedSvcs.map((s,i)=>`<tr class="anim-fade">
+  tbody.innerHTML=selectedSvcs.map((s,i)=>s.isApptAdv?`<tr class="anim-fade">
+    <td style="font-size:11.5px;font-weight:500;color:var(--teal)">Less: appointment advance<br><small style="color:var(--ink3);font-size:9px">Paid ${ddmmyyyy(s.apptInfo?.appt_date)} · AP-ADV-${s.apptId}</small></td>
+    <td style="font-size:11px;color:var(--ink4)">—</td><td style="font-size:11px">1</td>
+    <td style="font-size:11px">${fmt(s.price)}</td>
+    <td style="font-weight:600;color:var(--teal)">${fmt(s.price)}</td>
+    <td><button class="rm-r" title="Don't take this advance off" onclick="removeSelSvc(${i})">×</button></td>
+  </tr>`:`<tr class="anim-fade">
     <td style="font-size:11.5px;font-weight:500">${s.name}${s.splitGroup!==undefined?'<br><small style="color:var(--ink3);font-size:9px">Split</small>':''}</td>
     <td>
       <select style="width:100%;font-size:11px" onchange="selectedSvcs[${i}].staff=this.options[this.selectedIndex].text;selectedSvcs[${i}].staffId=this.value||null">
@@ -3991,7 +3833,18 @@ function parseSplitPay(pm,netTotal){
 // method, so both must count as UPI here or those amounts silently drop
 // out of the total (that's why advance/membership money wasn't being counted).
 function isUpiMethod(pm){
-  return pm==='UPI'||pm==='GPay'||pm==='GPay/UPI';
+  return pm==='UPI'||pm==='GPay'||pm==='GPay/UPI'||pm==='Bank Transfer';
+}
+
+// The one shared Cash/UPI/Card reading of a bill (same rules as the server's
+// backend/core/payments.py): split parts count under their own method,
+// GPay/UPI and Bank Transfer count as UPI/online. An old bare "Split" with
+// no amounts is not guessed: it counts in no part (netTotal not passed).
+function payAmounts(pm,net){
+  pm=pm||'Cash';net=net||0;
+  const sp=parseSplitPay(pm);
+  if(sp)return sp;
+  return {cash:pm==='Cash'?net:0,upi:isUpiMethod(pm)?net:0,card:pm==='Card'?net:0,estimated:false};
 }
 
 // Formats a created_at timestamp (e.g. "2026-08-20T14:32:10.123456") into a
@@ -4030,12 +3883,8 @@ function renderDeMethodTotal(rows,fp){
   if(!fp){el.style.display='none';return;}
   let cash=0,upi=0,card=0;
   rows.forEach(e=>{
-    const pm=e.pay_method||'Cash',net=e.net_total||0;
-    const sp=parseSplitPay(pm,net);
-    if(sp){cash+=sp.cash;upi+=sp.upi;card+=sp.card;}
-    else if(pm==='Cash')cash+=net;
-    else if(isUpiMethod(pm))upi+=net;
-    else if(pm==='Card')card+=net;
+    const a=payAmounts(e.pay_method,e.net_total);
+    cash+=a.cash;upi+=a.upi;card+=a.card;
   });
   const totals={Cash:cash,UPI:upi,GPay:upi,Card:card};
   el.textContent=`${fp} Total: ${fmt(totals[fp]||0)}`;
@@ -4300,7 +4149,15 @@ function selBridalPkg(el,pkgName,price,funcsStr){
   document.querySelectorAll('[id^="brpkg-"]').forEach(c=>c.classList.remove('sel-pkg'));
   el.classList.add('sel-pkg');
   const sel=v('br-pkg');
-  if(sel)for(let i=0;i<sel.options.length;i++){if(sel.options[i].value===String(price)){sel.selectedIndex=i;break;}}
+  // Pick the dropdown option by its package NAME (two packages may share a
+  // price). Card names can be longer ("5-Function Package" ↔ "5-Function").
+  if(sel){
+    sel.selectedIndex=0;
+    for(let i=1;i<sel.options.length;i++){
+      const on=sel.options[i].text.split('—')[0].trim();
+      if(on&&(on===pkgName||pkgName.startsWith(on))){sel.selectedIndex=i;break;}
+    }
+  }
   const pa=v('br-pa');if(pa)pa.value=price;brBill();
   const d=v('br-sel-display');
   if(d){d.style.display='block';d.innerHTML=`<i class="fas fa-gem" style="color:var(--violet)"></i> <strong>${pkgName}</strong> — ₹${parseInt(price).toLocaleString('en-IN')} selected`;}
@@ -4315,17 +4172,22 @@ function selBridalPkg(el,pkgName,price,funcsStr){
     <td><input type="number" placeholder="Persons" style="width:80px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px" min="1"></td>
     <td><input type="text" value="${pkgName}" placeholder="Package detail" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px;background:var(--gold-l)"></td>
     <td><select style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px">${staffOpts2}</select></td>
-    <td><input type="number" placeholder="Staff fee ₹" style="width:90px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px" min="0" title="Custom price paid to this staff for function"></td>
   </tr>`).join('');
   }
   toast(`<i class="fas fa-gem" style="color:var(--violet)"></i> ${pkgName} selected`,'var(--violet)');
 }
 
-async function saveBridal(type){
+function saveBridal(type){
+  return withSaveLock('bridal-'+type,document.querySelector(`[onclick="saveBridal('${type}')"]`),()=>_saveBridal(type));
+}
+async function _saveBridal(type){
   let name='',pkgName='',total=0,advance=0,transport=0,discount=0,wdate=null,venue=null,phone=null,funcs=[];
+  let hasPkg=false;
   if(type==='bride'){
     name=v('br-n').value.trim();if(!name){toast('Enter bride name','var(--rose)');return;}
-    const sel=v('br-pkg');pkgName=sel?.options[sel.selectedIndex]?.text||'';
+    // Only a real package option counts — never the "Choose package" placeholder.
+    const sel=v('br-pkg');const opt=sel?.options[sel.selectedIndex];
+    hasPkg=!!opt?.value;pkgName=hasPkg?(opt.text||''):'';
     total=parseFloat(v('br-pa')?.value)||0;transport=parseFloat(v('br-tr')?.value)||0;
     discount=parseFloat(v('br-di')?.value)||0;advance=parseFloat(v('br-ad')?.value)||0;
     wdate=v('br-wd')?.value||null;  // br-wd = Wedding Date
@@ -4371,7 +4233,7 @@ async function saveBridal(type){
   } else if(type==='groom'){
     name=v('gr-n').value.trim();if(!name){toast('Enter groom name','var(--rose)');return;}
     // gr-pkg-sel is a readonly text input showing selected package name
-    pkgName=v('gr-pkg-sel')?.value||'';
+    pkgName=v('gr-pkg-sel')?.value||'';hasPkg=!!pkgName.trim();
     total=parseFloat(v('gr-pa')?.value)||0;transport=parseFloat(v('gr-tr')?.value)||0;
     discount=parseFloat(v('gr-di')?.value)||0;advance=parseFloat(v('gr-ad')?.value)||0;
     wdate=v('gr-wd')?.value||null;phone=v('gr-ph')?.value||null;
@@ -4386,7 +4248,10 @@ async function saveBridal(type){
       const fnDate=r.querySelector('input[type="date"]')?.value||null;
       const fnTime=r.querySelector('input[type="time"]')?.value||null;
       const notes=r.querySelector('input[type="text"]')?.value||null;
-      if(fn&&fn!=='Wedding Day')funcs.push({function_name:fn,fn_date:fnDate,fn_time:fnTime,person_count:null,pkg_detail:notes});
+      // The Wedding Day row is the form's default first row: saved when the
+      // user filled its date, time or notes; skipped when left untouched.
+      const wdFilled=!!(fnDate||fnTime||(notes&&notes.trim()));
+      if(fn&&(fn!=='Wedding Day'||wdFilled))funcs.push({function_name:fn,fn_date:fnDate,fn_time:fnTime,person_count:null,pkg_detail:notes});
     });
     // Add-on Services (e.g. a Sider package for the groom's brother/father)
     v('groom-addons-list')?.querySelectorAll('.groom-addon-row').forEach(row=>{
@@ -4443,6 +4308,7 @@ async function saveBridal(type){
       const selVal=parseFloat(sel?.value)||0;
       const manualAmt=parseFloat(numInput?.value)||0;
       const amt=manualAmt>0?manualAmt:selVal;
+      if(pkgName)hasPkg=true;
       if(personName||funcName||selVal){
         funcs.push({
           function_name:funcName||'-',   // function/event name e.g. Ghrashanti
@@ -4467,6 +4333,15 @@ async function saveBridal(type){
     bookingDate=v('sd-bkd')?.value||td();
     advPayMethod=buildBridalPayMethod('sd');
   }
+  // No package and nothing to bill → nothing to save.
+  const addonSum=funcs.reduce((a,f)=>a+(parseFloat(f.addon_amount)||0),0);
+  const billTotal=total+addonSum+transport-discount;
+  if(!hasPkg&&billTotal<=0){toast('Choose a package or enter an amount before saving','var(--rose)');return;}
+  if(bookingDate>td()&&!confirm('This date is in the future. Are you sure?'))return;
+  if(advance>0&&advPayMethod.startsWith('Split')){
+    const pa=payAmounts(advPayMethod,advance);
+    if(Math.abs(pa.cash+pa.upi+pa.card-advance)>0.009&&!confirm("Amounts don't match the payment. Save anyway?"))return;
+  }
   const payload={
     booking_type:type==='bride'?'Bride':type==='groom'?'Groom':'Sider',
     client_name:name,phone:phone||null,wedding_date:wdate||null,
@@ -4482,8 +4357,12 @@ async function saveBridal(type){
   const r=await apiCall('POST','/bridal',payload);
   if(!r)return;
   toast(`<i class="fas fa-gem" style="color:var(--violet)"></i> Booking saved — ${r.job_no}`,'var(--violet)');
-  // Auto-add client to CRM with Bridal tag
-  if(name && payload.phone){
+  inqAfterSave('Bridal',r,r.job_no,name,payload.phone);
+  // Auto-add client to CRM with Bridal tag — only when no client has this
+  // phone yet (the booking's advance may already have added them), so no
+  // "already exists" error after a successful save.
+  const known=(name&&payload.phone)?await apiCall('GET',`/clients/lookup?phone=${encodeURIComponent(payload.phone)}`):true;
+  if(!known){
     await apiCall('POST','/clients',{
       name:name,
       phone:payload.phone||null,
@@ -4536,7 +4415,19 @@ async function editBridal(id){
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Discount ₹</label>
         <input id="eb-disc" type="number" value="${b.discount||0}" oninput="ebCalc()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)"></div>
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Advance Paid ₹</label>
-        <input id="eb-adv" type="number" value="${b.advance_paid||0}" oninput="ebCalc()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)"></div>
+        <input id="eb-adv" type="number" value="${b.advance_paid||0}" data-orig="${b.advance_paid||0}" oninput="ebCalc()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)"></div>
+      <div id="eb-adv-pay-wrap" style="grid-column:1/-1;display:none">
+        <label style="font-size:11px;color:var(--ink3);font-weight:600">Advance changed by <b id="eb-adv-delta">₹0</b> — paid / returned by</label>
+        <select id="eb-adv-pay-method" onchange="toggleBridalSplit('eb-adv')" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
+          <option>Cash</option><option>GPay/UPI</option><option>Card</option><option>Split</option>
+        </select>
+        <div id="eb-adv-split-wrap" style="display:none;margin-top:6px">
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <div><label style="font-size:10px;color:var(--ink3)">Cash ₹</label><br><input type="number" id="eb-adv-split-cash" placeholder="0" style="width:80px;border:1px solid var(--border);border-radius:6px;padding:5px;font-size:12px"></div>
+            <div><label style="font-size:10px;color:var(--ink3)">GPay/UPI ₹</label><br><input type="number" id="eb-adv-split-upi" placeholder="0" style="width:80px;border:1px solid var(--border);border-radius:6px;padding:5px;font-size:12px"></div>
+            <div><label style="font-size:10px;color:var(--ink3)">Card ₹</label><br><input type="number" id="eb-adv-split-card" placeholder="0" style="width:80px;border:1px solid var(--border);border-radius:6px;padding:5px;font-size:12px"></div>
+          </div>
+        </div></div>
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Status</label>
         <select id="eb-status" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
           <option ${b.status==='Active'?'selected':''}>Active</option>
@@ -4663,6 +4554,25 @@ function ebCalc(){
   const de=v('eb-disc-show');if(de)de.textContent=fmt(disc);
   const ae=v('eb-adv-show');if(ae)ae.textContent=fmt(adv);
   const due_el=v('eb-due');if(due_el)due_el.textContent=fmt(due);
+  // Advance raised or lowered → ask how the difference was paid / returned.
+  const advEl=v('eb-adv'),payWrap=v('eb-adv-pay-wrap');
+  if(advEl&&payWrap){
+    const delta=ebAdvDelta();
+    payWrap.style.display=delta?'block':'none';
+    const dl=v('eb-adv-delta');if(dl)dl.textContent=(delta<0?'−':'+')+fmt(Math.abs(delta));
+    // Money returned goes back by one method (no Split for a lowered advance).
+    const pm=v('eb-adv-pay-method'),splitOpt=pm&&Array.from(pm.options).find(o=>o.text==='Split');
+    if(splitOpt){
+      splitOpt.disabled=delta<0;splitOpt.hidden=delta<0;
+      if(delta<0&&pm.value==='Split'){pm.value='Cash';toggleBridalSplit('eb-adv');}
+    }
+  }
+}
+// New advance − saved advance (0 when the field is empty or unchanged).
+function ebAdvDelta(){
+  const el=v('eb-adv');if(!el||el.value==='')return 0;
+  const d=(parseFloat(el.value)||0)-(parseFloat(el.dataset.orig)||0);
+  return Math.abs(d)<0.009?0:d;
 }
 
 function ebAddFuncRow(){
@@ -4683,7 +4593,19 @@ function ebAddFuncRow(){
   tbody.appendChild(row);
 }
 
-async function saveBridalEdit(id){
+function saveBridalEdit(id){
+  return withSaveLock('bridal-edit',document.querySelector('[onclick^="saveBridalEdit("]'),()=>_saveBridalEdit(id));
+}
+async function _saveBridalEdit(id){
+  const advDelta=ebAdvDelta();
+  let advPayMethod=null;
+  if(advDelta){
+    advPayMethod=buildBridalPayMethod('eb-adv');
+    if(advPayMethod.startsWith('Split')){
+      const pa=payAmounts(advPayMethod,Math.abs(advDelta));
+      if(Math.abs(pa.cash+pa.upi+pa.card-Math.abs(advDelta))>0.009&&!confirm("Amounts don't match the payment. Save anyway?"))return;
+    }
+  }
   const functions=[];
   document.querySelectorAll('#eb-func-tbody tr').forEach(tr=>{
     const name=tr.querySelector('.eb-fn-name')?.value?.trim();
@@ -4722,7 +4644,9 @@ async function saveBridalEdit(id){
     pkg_amount:parseFloat(v('eb-amt')?.value)||0,
     transport:parseFloat(v('eb-tr')?.value)||0,
     discount:parseFloat(v('eb-disc')?.value)||0,
-    advance_paid:parseFloat(v('eb-adv')?.value)||0,
+    // Empty field → not sent, the saved advance is kept.
+    advance_paid:(v('eb-adv')?.value??'')===''?null:(parseFloat(v('eb-adv').value)||0),
+    ...(advPayMethod?{advance_pay_method:advPayMethod}:{}),
     status:v('eb-status')?.value||'Active',
     notes:v('eb-notes')?.value||null,
     functions:functions
@@ -5022,7 +4946,7 @@ async function renderBridalList(search, typeF){
               <button onclick="showBridalDetail(${b._parentId})" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="View Parent Booking"><i class="fas fa-eye"></i></button>
               <button onclick="apiDownload('/bridal/${b._parentId}/functions/${b._fnId}/pdf','Sider_${b.client_name.replace(/\s/g,'_')}_${b.job_no}.pdf')" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="Download this sider's invoice"><i class="fas fa-download"></i></button>
               <button onclick="editSiderAddon(${b._parentId},${b._fnId})" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:var(--teal)" title="Edit this sider"><i class="fas fa-edit"></i></button>
-              <button onclick="deleteSiderAddon(${b._parentId},${b._fnId},'${b.client_name.replace(/'/g,'')}')" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:var(--rose)" title="Remove this sider"><i class="fas fa-trash"></i></button>
+              <button onclick="deleteSiderAddon(${b._parentId},${b._fnId},${jsq(b.client_name)})" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:var(--rose)" title="Remove this sider"><i class="fas fa-trash"></i></button>
             </div>
           </td>
         </tr>`;
@@ -5045,7 +4969,7 @@ async function renderBridalList(search, typeF){
               <button onclick="showBridalDetail(${b.id})" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="View Details"><i class="fas fa-eye"></i></button>
               <button onclick="apiDownload('/bridal/${b.id}/pdf','${b.job_no}.pdf')" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px" title="PDF"><i class="fas fa-download"></i></button>
               ${b.phone?`<button onclick="sendBridalWa(${b.id})" style="background:none;border:none;cursor:pointer;font-size:15px" title="WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
-              ${b.balance_due>0?`<button onclick="recordPayment(${b.id},'${b.client_name}',${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px" title="Pay"><i class="fas fa-rupee-sign"></i></button>`:''}
+              ${b.balance_due>0?`<button onclick="recordPayment(${b.id},${jsq(b.client_name)},${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:10px" title="Pay"><i class="fas fa-rupee-sign"></i></button>`:''}
               <div style="position:relative;display:inline-block">
                 <button onclick="toggleRowMenu('br-menu-${b.id}')" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;font-weight:700;color:var(--ink3)">⋮</button>
                 <div id="br-menu-${b.id}" class="row-dropdown-menu" style="display:none;position:absolute;right:0;top:110%;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:99;min-width:130px;overflow:hidden">
@@ -5324,7 +5248,7 @@ async function showBridalDetail(id){
       </div>
       ${b.balance_due>0?`
       <div style="margin-top:12px;text-align:center">
-        <button onclick="closeInvModal();recordPayment(${b.id},'${b.client_name}',${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:var(--r8);padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-rupee-sign"></i> Record Payment</button>
+        <button onclick="closeInvModal();recordPayment(${b.id},${jsq(b.client_name)},${b.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:var(--r8);padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-rupee-sign"></i> Record Payment</button>
       </div>`:'<div style="margin-top:8px;text-align:center;font-size:12px;color:#4CAF50"><i class="fas fa-check-circle"></i> Fully Paid</div>'}
     </div>
     <!-- Payment History -->
@@ -5659,13 +5583,16 @@ async function renderStaffGrid(){
       <div onclick="showStaffDetail(${s.id})" style="cursor:pointer">
         <div style="width:52px;height:52px;border-radius:50%;background:${c};display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#fff;margin:0 auto 10px">${ini}</div>
         <div style="font-size:13px;font-weight:600;color:var(--teal);text-decoration:underline dotted">${s.name}</div>
-        <div style="font-size:11px;color:var(--ink3);margin-bottom:10px">${s.role||'Staff'}</div>
+        <div style="font-size:11px;color:var(--ink3);margin-bottom:${isOwner?10:4}px">${s.role||'Staff'}</div>
+        ${isOwner?'':(s.device_user_id!=null
+          ?`<div style="font-size:10px;color:var(--ink3);margin-bottom:8px">Device ID: #${s.device_user_id}</div>`
+          :'<div style="font-size:10px;font-weight:600;color:var(--amber);margin-bottom:8px">⚠ Device ID: not linked</div>')}
         ${statsBlock}
       </div>
       <div style="display:flex;gap:6px;justify-content:center">
         <button onclick="showStaffDetail(${s.id})" style="background:var(--violet);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px"><i class="fas fa-chart-bar"></i></button>
         <button onclick="editStaff(${s.id})" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:5px 12px;cursor:pointer;font-size:11px;font-weight:600"><i class="fas fa-edit"></i> Edit</button>
-        <button onclick="deleteStaff(${s.id},'${s.name}')" style="background:var(--rose);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px"><i class="fas fa-trash"></i></button>
+        <button onclick="deleteStaff(${s.id},${jsq(s.name)})" style="background:var(--rose);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px"><i class="fas fa-trash"></i></button>
       </div>
     </div>`;
   }).join('');
@@ -5758,7 +5685,7 @@ async function loadStaffDetail(staffId){
     <span style="background:#e8f5ee;color:var(--emerald);border-radius:20px;padding:3px 10px;font-weight:600">✓ ${sum.present_days} Present</span>
     <span style="background:#fff8e7;color:var(--amber);border-radius:20px;padding:3px 10px;font-weight:600">½ ${sum.half_day_count} Half Day</span>
     <span style="background:#e8f4ff;color:var(--teal);border-radius:20px;padding:3px 10px;font-weight:600">🌅 ${sum.morning_duty_count} Morning Duty</span>
-    <span style="background:#fff0f0;color:var(--rose);border-radius:20px;padding:3px 10px;font-weight:600">✗ ${Math.max(0,data.days_in_month-sum.present_days-(sum.day_off_count||0))} Absent</span>
+    <span style="background:#fff0f0;color:var(--rose);border-radius:20px;padding:3px 10px;font-weight:600">✗ ${sum.full_absent_days} Absent</span>
   </div>
   <!-- Calendar -->
   <div style="font-size:12px;font-weight:700;margin-bottom:8px;color:var(--ink)"><i class="fas fa-calendar" style="margin-right:6px;color:var(--teal)"></i>Day-wise Attendance & Services (click any day to edit)</div>
@@ -5792,6 +5719,7 @@ async function loadStaffDetail(staffId){
           <div style="font-weight:${isToday?'700':'600'};color:${isToday?'var(--teal)':'var(--ink)'}">${dayNum}</div>
           ${d.day_off?'<div style="color:var(--ink3);font-size:8px">Day Off</div>':d.is_present?`<div style="color:var(--emerald);font-size:8px">${d.half_day?'½ day':'✓'}</div>`:(d.date<=td()?'<div style="color:var(--rose);font-size:8px">✗</div>':'')}
           ${mainTimeTxt?`<div style="color:${timeColor};font-size:7px;font-weight:600">${mainTimeTxt}</div>`:''}
+          ${attOutMissing(d.date,d.in_time,d.out_time)?'<div title="In time saved but no out time — please fix" style="color:var(--amber);font-size:7px;font-weight:700">⚠ no out</div>':''}
           ${morningTimeTxt?`<div style="color:var(--teal);font-size:7px;font-weight:600">${morningTimeTxt}</div>`:''}
           ${d.day_revenue>0?`<div style="color:var(--teal);font-weight:600;font-size:8px">${fmt(d.day_revenue)}</div>`:''}
         </div>`;
@@ -5943,73 +5871,49 @@ async function deleteStaff(id,name){
 // SALARY CALCULATOR — Shows what owner needs to pay, NOT a payment button
 async function renderSalary(){
   const tb=v('sal-tbody');if(!tb)return;
-  tb.innerHTML='<tr><td colspan="11" style="text-align:center;padding:16px"><i class="fas fa-spinner fa-spin"></i></td></tr>';
-  const rowsRaw=await apiCall('GET','/staff');
-  const rows=rowsRaw?rowsRaw.filter(s=>s.role!=='Owner'):rowsRaw;
-  if(!rows){tb.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
-  if(!rows.length){tb.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--ink4);padding:16px">No staff registered</td></tr>';return;}
+  if(_role!=='admin')return;   // owner-only screen and owner-only data (staff logins got a "not allowed" error)
+  tb.innerHTML='<tr><td colspan="12" style="text-align:center;padding:16px"><i class="fas fa-spinner fa-spin"></i></td></tr>';
   const month=v('sal-month')?.value||tM();
-  const [yr,mo]=month.split('-').map(Number);
-  const daysInMonth=new Date(yr,mo,0).getDate();
-  tb.innerHTML=rows.map(s=>{
-    const baseSalary=s.base_salary||0;
-    const perDay=daysInMonth>0?baseSalary/daysInMonth:0;
-    // Half day deduction
-    const halfDayCount=s.half_day_count||0;
-    const dp=s.monthly_days_present||s.days_present||0;
-    const effectiveDays = dp >= halfDayCount
-      ? dp - (halfDayCount * 0.5)
-      : dp + (halfDayCount * 0.5);
-    // First 2 absent-day-equivalents/month are free (paid holiday); two
-    // half-days combine into one full-day-equivalent. Only equivalent
-    // days beyond the free allowance are deducted, at the per-day rate.
-    const fullAbsentDays=Math.max(0,daysInMonth-dp);
-    const absentEquivDays=fullAbsentDays+(halfDayCount*0.5);
-    const chargeableAbsentDays=Math.max(0,absentEquivDays-2);
-    const baseEarned=Math.round(baseSalary-(chargeableAbsentDays*perDay));
-    // Morning duty: ₹150 per morning duty day
-    const morningDutyPay=(s.morning_duty_count||0)*150;
-    // Commission based on MONTHLY revenue (not all-time)
-    const workDone=s.monthly_revenue!=null?s.monthly_revenue:(s.comm_earned||0);
-    // Commission tiers based on monthly revenue:
-    // Under ₹1L  → 2%
-    // ₹1L+       → 3%
-    let commissionAmt=0;
-    let tierLabel='';
-    if(workDone>=100000){
-      commissionAmt=Math.round(workDone*0.03);
-      tierLabel='3% (above ₹1L)';
-    } else {
-      commissionAmt=Math.round(workDone*0.02);
-      tierLabel='2% (under ₹1L)';
-    }
-    const totalPayable=baseEarned+commissionAmt+morningDutyPay;
-    const paidSoFar=s.paid_salary||0;
-    const balance=Math.max(0,totalPayable-paidSoFar);
-    const tierBadge=`<br><small style="color:var(--ink3)">${tierLabel}</small>`;
+  // Same numbers as each staff card's month detail, for the chosen month,
+  // in one request (the server's formula; the page no longer has its own).
+  const rowsRaw=await apiCall('GET',`/staff/salary-month?month=${encodeURIComponent(month)}`);
+  if((v('sal-month')?.value||tM())!==month)return;   // month changed meanwhile
+  const rows=rowsRaw?rowsRaw.filter(r=>r.staff.role!=='Owner'):rowsRaw;
+  if(!rows){tb.innerHTML='<tr><td colspan="12" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
+  if(!rows.length){tb.innerHTML='<tr><td colspan="12" style="text-align:center;color:var(--ink4);padding:16px">No staff registered</td></tr>';return;}
+  _salRows={};rows.forEach(r=>_salRows[r.staff.id]=r);
+  tb.innerHTML=rows.map(r=>{
+    const s=r.staff,sum=r.summary,daysInMonth=r.days_in_month;
+    const halfDayCount=sum.half_day_count||0;
+    const chargeable=sum.chargeable_absent_days||0;
+    const isFixed=s.salary_type==='fixed';
+    const tierLabel=isFixed?'Fixed salary — no commission':(sum.monthly_revenue>=100000?'3% (above ₹1L)':'2% (under ₹1L)');
+    const timing=sum.timing_net||0;
+    const paid=r.paid_this_month||0,balance=r.balance||0;
     return `<tr>
       <td><b>${s.name}</b><br><small style="color:var(--ink3)">${s.role||''}</small></td>
       <td>${s.role||'—'}</td>
       <td>
-        ${s.days_present||0} / ${daysInMonth}
+        ${sum.present_days||0} / ${daysInMonth}
         ${halfDayCount>0?`<br><small style="color:var(--gold)">½ day × ${halfDayCount}</small>`:''}
       </td>
-      <td>${fmt(perDay)}</td>
+      <td>${fmt(sum.per_day_salary||0)}</td>
       <td>
-        ${fmt(baseEarned)}
-        ${chargeableAbsentDays>0?`<br><small style="color:var(--rose)">−${fmt(Math.round(perDay*chargeableAbsentDays))} (${chargeableAbsentDays} day${chargeableAbsentDays>1?'s':''} beyond 2 free)</small>`:''}
+        ${fmt(sum.base_earned)}
+        ${chargeable>0?`<br><small style="color:var(--rose)">−${fmt(sum.absence_deduction)} (${chargeable} day${chargeable>1?'s':''} beyond ${sum.free_holidays} free)</small>`:''}
       </td>
-      <td>${s.total_services||0}<br><small style="color:var(--ink3)">${fmt(workDone)}</small></td>
+      <td>${sum.services_count||0}<br><small style="color:var(--ink3)">${fmt(sum.monthly_revenue||0)}</small></td>
       <td>
-        <b style="color:var(--emerald)">${fmt(commissionAmt)}</b>
+        <b style="color:var(--emerald)">${fmt(sum.commission_amt||0)}</b>
         <br><small style="color:var(--ink3)">${tierLabel}</small>
       </td>
       <td>
-        ${morningDutyPay>0
-          ?`<b style="color:var(--teal)">+${fmt(morningDutyPay)}</b><br><small style="color:var(--ink3)">${s.morning_duty_count||0} day${(s.morning_duty_count||0)>1?'s':''} × ₹150</small>`
+        ${sum.morning_duty_pay>0
+          ?`<b style="color:var(--teal)">+${fmt(sum.morning_duty_pay)}</b><br><small style="color:var(--ink3)">${sum.morning_duty_count} day${sum.morning_duty_count>1?'s':''} × ₹150</small>`
           :'<span style="color:var(--ink4)">—</span>'}
       </td>
-      <td><b>${fmt(totalPayable)}</b></td>
+      <td><b>${fmt(sum.total_salary)}</b>${timing?`<br><small style="color:${timing<0?'var(--rose)':'var(--emerald)'}">${timing>0?'+':'−'}${fmt(Math.abs(timing))} timing</small>`:''}</td>
+      <td>${paid?fmt(paid):'<span style="color:var(--ink4)">—</span>'}</td>
       <td style="color:${balance>0?'var(--rose)':'var(--emerald)'}"><b>${fmt(balance)}</b></td>
       <td>
         <div style="display:flex;align-items:center;gap:4px">
@@ -6028,7 +5932,7 @@ async function renderSalary(){
 async function updateStaffSels(){
   const rows=await apiCall('GET','/staff');if(!rows)return;
   _staffCache=rows;
-  const opts=['<option value="">Select staff</option>',...rows.map(s=>`<option value="${s.name}">${s.name}</option>`)].join('');
+  const opts=['<option value="">Select staff</option>',...rows.map(s=>`<option value="${s.name}" data-id="${s.id}">${s.name}</option>`)].join('');
   // Appointment staff
   ['a-staff'].forEach(id=>{const el=v(id);if(el){const cur=el.value;el.innerHTML=opts;el.value=cur;}});
   // Daily entry staff
@@ -6189,6 +6093,7 @@ async function _renderAttList(container, showTimeInputs){
               onchange="saveAttTime(${s.id})">
           </div>
           <div id="att-hrs-${s.id}" style="font-size:11px;font-weight:600;color:var(--teal);min-width:35px">${att.hours?att.hours+'h':''}</div>
+          ${attOutMissing(t,att.in_time,att.out_time)?OUT_MISSING_HTML:''}
           <div style="flex:1"></div>
           <!-- Morning duty toggle -->
           <div style="display:flex;align-items:center;gap:6px;background:${att.morning_duty?'#e8f5ff':'var(--surface)'};border:1px solid ${att.morning_duty?'var(--teal)':'var(--border)'};border-radius:8px;padding:5px 10px;cursor:pointer" onclick="togMorningDuty(${s.id},${att.morning_duty?0:1})" title="Morning duty +₹150 for today">
@@ -6226,6 +6131,7 @@ async function _renderAttList(container, showTimeInputs){
           <div style="font-size:12px;font-weight:600;color:var(--ink)">${s.name}${att.morning_duty?' 🌅':''}</div>
           <div style="font-size:10px;color:var(--ink3)">${s.role||'Staff'}</div>
           ${(att.in_time||att.out_time)?`<div style="font-size:10px;color:var(--ink3)">In: ${att.in_time||'--:--'} · Out: ${att.out_time||'--:--'}</div>`:''}
+          ${attOutMissing(t,att.in_time,att.out_time)?`<div style="margin-top:2px">${OUT_MISSING_HTML}</div>`:''}
         </div>
         <!-- Status pill -->
         <span style="font-size:10px;font-weight:700;padding:3px 8px;border-radius:20px;${att.present?(att.half_day?'background:var(--gold);color:#fff':'background:var(--emerald);color:#fff'):'background:var(--rose);color:#fff'}">
@@ -6287,10 +6193,21 @@ async function togMorningDuty(staffId, isMorning){
 
 async function saveAttTime(staffId){
   const inTime=v(`att-in-${staffId}`)?.value||null;const outTime=v(`att-out-${staffId}`)?.value||null;
-  const btn=v(`att-tog-${staffId}`);const isP=btn?.textContent?.includes('Present');
   if(inTime&&outTime){const[ih,im]=inTime.split(':').map(Number);const[oh,om]=outTime.split(':').map(Number);const m=(oh*60+om)-(ih*60+im);if(m>0){const el=v(`att-hrs-${staffId}`);if(el)el.textContent=(m/60).toFixed(1)+'h';}}
-  await apiCall('POST','/attendance/upsert',{staff_id:staffId,att_date:td(),is_present:!!isP,in_time:inTime,out_time:outTime});
+  // Only the times change: Present comes from the day as saved, and Half Day
+  // / Morning Duty are not sent, so the server keeps them (₹150 stays).
+  const attRows=await apiCall('GET',`/attendance?att_date=${td()}`)||[];
+  const cur=attRows.find(a=>a.staff_id===staffId);
+  await apiCall('POST','/attendance/upsert',{staff_id:staffId,att_date:td(),
+    is_present:cur?!!cur.is_present:!!inTime,in_time:inTime,out_time:outTime});
 }
+// S12: punched in but no out time. Today only once the shift is over (7:45 PM).
+function attOutMissing(dateStr,inTime,outTime){
+  if(!inTime||outTime)return false;
+  if(dateStr<td())return true;
+  return dateStr===td()&&isAttendanceLocked();
+}
+const OUT_MISSING_HTML='<span title="In time saved but no out time — please fix" style="font-size:10px;font-weight:700;color:var(--amber);background:#fff8e7;border:1px solid #ffe0a3;border-radius:20px;padding:2px 8px;white-space:nowrap">⚠ Out time missing</span>';
 function calcHours(id){const i=v(`att-in-${id}`)?.value,o=v(`att-out-${id}`)?.value;if(!i||!o)return;const[ih,im]=i.split(':').map(Number);const[oh,om]=o.split(':').map(Number);const m=(oh*60+om)-(ih*60+im);if(m>0){const el=v(`att-hrs-${id}`);if(el)el.textContent=(m/60).toFixed(1)+'h';}}
 async function togAtt(staffId,isPresent){
   if(isAttendanceLocked()){toast('🔒 Attendance locked after 7:45 PM. Use Staff Detail to correct.','var(--amber)');renderAtt();return;}
@@ -6347,11 +6264,11 @@ async function updateDash(){
   s('d-walk',r.today_walkins||0);s('d-bridal',r.active_bridal||0);
   s('d-sp',`${r.staff_present||0}`);s('d-st',`of ${r.staff_total||0}`);
   s('d-ent',r.today_entries||0);dateDash();
-  updateDashSchedule();updateDashPaymentSplit();renderDashAtt();
+  updateDashSchedule();updateDashPaymentSplit();renderDashAtt();renderDashFollowUps();
 }
 async function updateDashSchedule(){
   const dl=v('dash-list');if(!dl)return;
-  const today=td();const rows=await apiCall('GET',`/appointments?limit=50`);
+  const today=td();const rows=await apiCall('GET',`/appointments?appt_date=${today}`);
   if(!rows){dl.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:16px;text-align:center">Failed to load</div>';return;}
   const todayRows=rows.filter(a=>a.appt_date===today);
   if(!todayRows.length){dl.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:16px;text-align:center">No appointments today</div>';return;}
@@ -6372,12 +6289,8 @@ async function updateDashPaymentSplit(){
   // widget can never drift out of sync with it again.
   let cash=0,upi=0,card=0;
   rows.forEach(e=>{
-    const amt=e.net_total||0,pm=e.pay_method||'Cash';
-    const sp=parseSplitPay(pm,amt);
-    if(sp){cash+=sp.cash;upi+=sp.upi;card+=sp.card;}
-    else if(pm==='Cash')cash+=amt;
-    else if(isUpiMethod(pm))upi+=amt;
-    else if(pm==='Card')card+=amt;
+    const a=payAmounts(e.pay_method,e.net_total);
+    cash+=a.cash;upi+=a.upi;card+=a.card;
   });
   const total=cash+upi+card;
   const pct=(val)=>total?Math.round(val/total*100):0;
@@ -6435,11 +6348,8 @@ async function renderDashPaySplitCalendar(){
     const d=String(r.entry_date||'').substring(0,10);
     if(!dayMap[d])dayMap[d]={cash:0,upi:0,card:0};
     const amt=r.net_total||0,pm=r.pay_method||'Cash';
-    const sp=parseSplitPay(pm,amt);
-    if(sp){dayMap[d].cash+=sp.cash;dayMap[d].upi+=sp.upi;dayMap[d].card+=sp.card;}
-    else if(pm==='Cash')dayMap[d].cash+=amt;
-    else if(isUpiMethod(pm))dayMap[d].upi+=amt;
-    else if(pm==='Card')dayMap[d].card+=amt;
+    const a=payAmounts(pm,amt);
+    dayMap[d].cash+=a.cash;dayMap[d].upi+=a.upi;dayMap[d].card+=a.card;
   });
   const days=Object.keys(dayMap).sort().reverse();
   if(!days.length){grid.innerHTML='<div style="color:var(--ink4);padding:10px;font-size:11px;text-align:center">No payments this month</div>';return;}
@@ -6468,13 +6378,10 @@ async function updateRevKpis(){
   const r=await apiCall('GET','/revenue/stats');if(!r)return;
   const s=(id,val)=>{const e=v(id);if(e)e.textContent=val;};
   s('rv-today',fmt(r.today||0));s('rv-month',fmt(r.this_month||0));s('rv-year',fmt(r.this_year||0));
-  s('rv-cash',fmt(r.cash_month||0));s('rv-upi',fmt(r.upi_month||0));s('rv-pd',fmt(r.pending_dues||0));
+  s('rv-cash',fmt(r.cash_month||0));s('rv-upi',fmt(r.upi_month||0));s('rv-card',fmt(r.card_month||0));s('rv-pd',fmt(r.pending_dues||0));
   // Show bridal advance collected and total pipeline
   s('rv-adv',fmt(r.advance_paid_total||0));
   s('rv-brtotal',fmt(r.bridal_total_value||0));
-  // Total profit = daily revenue + bridal advances collected
-  const totalProfit=(r.this_month||0)+(r.advance_paid_total||0);
-  s('rv-profit',fmt(totalProfit));
   renderPendingDues();renderRevDaily();
 }
 async function renderAttHistory(){
@@ -6531,6 +6438,7 @@ async function renderAttHistory(){
             <div style="width:26px;height:26px;border-radius:50%;background:${col};display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#fff;flex-shrink:0">${ini}</div>
             <div style="flex:1;min-width:0"><div style="font-size:11px;font-weight:600">${s.name}</div><div style="font-size:10px;color:var(--ink3)">${s.role||'Staff'}</div></div>
             <div style="font-size:11px;font-weight:600;color:${statusColor}">${statusText}</div>
+            ${attOutMissing(dateVal,att.in_time,att.out_time)?OUT_MISSING_HTML:''}
             ${att.hours?`<div style="font-size:10px;color:var(--ink3)">${att.hours}h</div>`:''}
           </div>`;
         }).join('')}
@@ -6538,15 +6446,33 @@ async function renderAttHistory(){
     </div>`;
 }
 
-async function adjSalary(staffId, direction){
+// Salary table buttons for the chosen month (owner decision):
+// + saves the typed amount as that month's salary payment (only one per
+//   staff and month; the server refuses a second);
+// − removes that month's payment if it was a mistake, so it can be paid again.
+let _salRows={};
+function adjSalary(staffId,direction){return withSaveLock('sal-'+staffId,null,()=>_adjSalary(staffId,direction));}
+async function _adjSalary(staffId, direction){
+  const month=v('sal-month')?.value||tM();
+  const row=_salRows[staffId];
+  const monthName=new Date(month+'-01T00:00:00').toLocaleDateString('en-IN',{month:'long',year:'numeric'});
   const inp=v(`sal-adj-${staffId}`);
-  const amt=parseFloat(inp?.value||0);
-  if(!amt||amt<=0){toast('Enter an amount first','var(--rose)');inp?.focus();return;}
-  const finalAmt=direction>0?amt:-amt;
-  const r=await apiCall('PATCH',`/staff/${staffId}/salary`,{adjustment:finalAmt});
-  if(!r)return;
-  inp.value='';
-  toast(`${direction>0?'+':'-'}₹${fmt(Math.abs(finalAmt))} salary ${direction>0?'added':'deducted'}`,'var(--emerald)');
+  if(direction>0){
+    const amt=parseFloat(inp?.value||0);
+    if(!amt||amt<=0){toast('Enter an amount first','var(--rose)');inp?.focus();return;}
+    const r=await apiCall('POST','/salary/pay',{staff_id:staffId,pay_month:month,total_paid:amt,
+      base_amount:row?.summary?.base_earned||0,commission:row?.summary?.commission_amt||0,
+      notes:'Salary table'});
+    if(!r)return;
+    if(inp)inp.value='';
+    toast(`₹${fmt(amt)} salary paid for ${monthName}`,'var(--emerald)');
+  } else {
+    if(!row||!row.paid_this_month){toast(`No salary payment for ${monthName} to remove`,'var(--rose)');return;}
+    if(!confirm(`Remove the ${monthName} salary payment of ${fmt(row.paid_this_month)} for ${row.staff.name}?`))return;
+    const r=await apiCall('DELETE',`/salary/pay?staff_id=${staffId}&pay_month=${encodeURIComponent(month)}`);
+    if(!r)return;
+    toast(`${monthName} salary payment removed`,'var(--amber)');
+  }
   renderSalary();
 }
 
@@ -6589,7 +6515,7 @@ async function renderPendingDues(){
           <button onclick="deleteBridal(${b.id},'${b.job_no}')" style="background:var(--rose);color:#fff;border:none;border-radius:6px;padding:5px 12px;cursor:pointer;font-size:11px;font-family:'Inter',sans-serif">
             <i class="fas fa-trash"></i> Delete
           </button>
-          <button onclick="recordPayment(${b.id},'${b.client_name}',${b.balance_due||0})"
+          <button onclick="recordPayment(${b.id},${jsq(b.client_name)},${b.balance_due||0})"
             style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:11px;font-family:'Inter',sans-serif">
             <i class="fas fa-rupee-sign"></i> Pay
           </button>
@@ -6634,12 +6560,11 @@ async function renderPendingDues(){
 
 async function recordPayment(bookingId,clientName,balanceDue){
   const modal=v('inv-modal');if(!modal)return;
-  const safeName=String(clientName||'').replace(/'/g,'');
   modal.innerHTML=`
   <div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
   <div style="background:var(--surface);border-radius:var(--r12);padding:22px 24px;width:380px;max-width:94vw;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
     <div style="font-size:15px;font-weight:700;margin-bottom:4px;color:var(--ink)"><i class="fas fa-rupee-sign" style="color:var(--emerald)"></i> Record Payment</div>
-    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">${safeName} · Balance due: <b style="color:var(--rose)">${fmt(balanceDue)}</b></div>
+    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">${clientName||''} · Balance due: <b style="color:var(--rose)">${fmt(balanceDue)}</b></div>
     <div style="display:flex;flex-direction:column;gap:10px">
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Amount Received (₹)</label>
         <input id="pay-amt" type="number" value="${balanceDue}" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:13px;font-weight:600;background:var(--surface);margin-top:4px"></div>
@@ -6660,7 +6585,7 @@ async function recordPayment(bookingId,clientName,balanceDue){
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
       <button onclick="closeInvModal()" style="background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:6px;padding:8px 16px;cursor:pointer;font-size:12px">Cancel</button>
-      <button onclick="submitBridalPayment(${bookingId},'${safeName}',${balanceDue})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-check"></i> Save Payment</button>
+      <button onclick="submitBridalPayment(${bookingId},${jsq(clientName||'')},${balanceDue})" style="background:var(--emerald);color:#fff;border:none;border-radius:6px;padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-check"></i> Save Payment</button>
     </div>
   </div>`;
   modal.style.display='flex';
@@ -6671,7 +6596,12 @@ function togglePaySplit(){
   wrap.style.display=v('pay-method')?.value==='Split'?'block':'none';
 }
 
-async function submitBridalPayment(bookingId,clientName,balanceDue){
+// One save at a time — a double click used to record the payment twice.
+function submitBridalPayment(bookingId,clientName,balanceDue){
+  return withSaveLock('bridal-pay',document.querySelector('[onclick^="submitBridalPayment("]'),
+    ()=>_submitBridalPayment(bookingId,clientName,balanceDue));
+}
+async function _submitBridalPayment(bookingId,clientName,balanceDue){
   const amt=parseFloat(v('pay-amt')?.value||0);
   const payDate=v('pay-date')?.value||td();
   const rawMethod=v('pay-method')?.value||'Cash';
@@ -6680,6 +6610,10 @@ async function submitBridalPayment(bookingId,clientName,balanceDue){
     : rawMethod;
   if(isNaN(amt)||amt<=0){toast('Enter a valid amount','var(--rose)');return;}
   if(amt>balanceDue){if(!confirm('Amount exceeds balance. Continue?'))return;}
+  if(rawMethod==='Split'){
+    const pa=payAmounts(payMethod,amt);
+    if(Math.abs(pa.cash+pa.upi+pa.card-amt)>0.009&&!confirm("Amounts don't match the payment. Save anyway?"))return;
+  }
   const r=await apiCall('PATCH',`/bridal/${bookingId}/payment?amount=${amt}&pay_method=${encodeURIComponent(payMethod)}&entry_date=${encodeURIComponent(payDate)}`);
   if(!r)return;
   closeInvModal();
@@ -6712,11 +6646,8 @@ async function renderRevCalendar(){
     const amt=r.net_total||0,pm=r.pay_method||'Cash';
     dayMap[d].total+=amt;
     dayMap[d].count+=1;
-    const sp=parseSplitPay(pm,amt);
-    if(sp){dayMap[d].cash+=sp.cash;dayMap[d].upi+=sp.upi;dayMap[d].card+=sp.card;}
-    else if(pm==='Cash')dayMap[d].cash+=amt;
-    else if(isUpiMethod(pm))dayMap[d].upi+=amt;
-    else if(pm==='Card')dayMap[d].card+=amt;
+    const a=payAmounts(pm,amt);
+    dayMap[d].cash+=a.cash;dayMap[d].upi+=a.upi;dayMap[d].card+=a.card;
   });
 
   // Build calendar
@@ -6799,10 +6730,12 @@ async function renderRevDaily(){
     </td>
   </tr>`).join('');
 }
-function buildYrSel(){const sel=v('rv-ys');if(!sel||sel.options.length>2)return;const y=new Date().getFullYear();[y,y-1,y-2].forEach(yr=>{const o=document.createElement('option');o.value=yr;o.textContent=yr;sel.appendChild(o);});}
+// Financial year (1 Apr - 31 Mar), named by the year it starts in: 2026 = 2026-27
+function fyStart(){const d=new Date();return d.getMonth()>=3?d.getFullYear():d.getFullYear()-1;}
+function buildYrSel(){const sel=v('rv-ys');if(!sel||sel.options.length>2)return;const y=fyStart();[y,y-1,y-2].forEach(yr=>{const o=document.createElement('option');o.value=yr;o.textContent=yr+'-'+String(yr+1).slice(2);sel.appendChild(o);});}
 async function renderRevMonthly(){
   const tb=v('rv-mtb');if(!tb)return;
-  const yr=v('rv-ys')?.value||new Date().getFullYear();
+  const yr=v('rv-ys')?.value||fyStart();
   const rows=await apiCall('GET',`/revenue/monthly?year=${yr}`);if(!rows)return;
   const mn=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   if(!rows.length){tb.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--ink4);padding:16px">No data</td></tr>';return;}
@@ -6810,7 +6743,7 @@ async function renderRevMonthly(){
 }
 async function renderRevYearly(){
   const tb=v('rv-ytb');if(!tb)return;
-  const yr=v('rv-ys')?.value||new Date().getFullYear();
+  const yr=v('rv-ys')?.value||fyStart();
   const rows=await apiCall('GET',`/revenue/monthly?year=${yr}`);if(!rows)return;
   const mn=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const total=rows.reduce((a,r)=>a+(parseFloat(r.net)||0),0);
@@ -6820,62 +6753,77 @@ async function renderRevYearly(){
 // ═══════════════════════════════════════════════════════════════
 // REPORTS
 // ═══════════════════════════════════════════════════════════════
+function rptMonth(){const e=v('rpt-month');if(e&&!e.value)e.value=tM();return (e&&e.value)||tM();}
+function rptMonthName(m){const [y,mo]=m.split('-').map(Number);return new Date(y,mo-1,1).toLocaleDateString('en-IN',{month:'short',year:'numeric'});}
+function rptSplitText(x){
+  // Cash + UPI + Card (+ old "Split" bills saved with no amounts) = the income above
+  let t=`Cash ${fmt(x.cash||0)} · UPI ${fmt(x.upi||0)} · Card ${fmt(x.card||0)}`;
+  if(Math.abs(x.unsplit||0)>=0.5)t+=` · Old split bills ${fmt(x.unsplit)}`;
+  return t;
+}
 async function updateReports(){
   if(_role!=='admin')return;
-  const r=await apiCall('GET','/reports/summary');if(!r)return;
+  const m=rptMonth();
+  const r=await apiCall('GET',`/reports/summary?month=${m}`);if(!r)return;
+  if(rptMonth()!==m)return;   // the month was changed again meanwhile
   const s=(id,val)=>{const e=v(id);if(e)e.textContent=val;};
-  // Show total profit (daily + bridal) in reports
-  s('rpt-m',fmt(r.total_profit_month||r.monthly_revenue||0));
-  s('rpt-y',fmt(r.total_profit_year||r.yearly_revenue||0));
-  s('rpt-cl',r.total_clients||0);s('rpt-br',r.bridal_bookings||0);
-  s('rpt-st',r.staff_count||0);s('rpt-ent',r.total_entries||0);
-  // Update report card subtitles to show breakdown
-  const mEl=v('rpt-m');
-  if(mEl&&r.bridal_advance_month>0){
-    const sub=mEl.parentElement?.querySelector('.kpi-s');
-    if(sub)sub.textContent=`Daily: ${fmt(r.monthly_revenue||0)} + Bridal: ${fmt(r.bridal_advance_month||0)}`;
-  }
-  renderSvcRevReport();renderStaffPerfReport();
+  // Income = bills only (bridal / appointment advances are already bills)
+  const im=r.income_month||{},iy=r.income_fy||{};
+  s('rpt-m',fmt(im.total||0));s('rpt-m-t',rptMonthName(m));s('rpt-m-split',rptSplitText(im));
+  s('rpt-y',fmt(iy.total||0));s('rpt-y-t',`${rptMonthName(r.fy_from.slice(0,7))} – ${rptMonthName(m)}`);s('rpt-y-split',rptSplitText(iy));
+  s('rpt-cl',r.clients_month||0);s('rpt-cl-t',rptMonthName(m));
+  const b=r.bridal||{},bc=k=>(b[k]||{}).count||0,bd=k=>(b[k]||{}).due||0;
+  s('rpt-br',bc('Active')+bc('Completed')+bc('Cancelled'));
+  s('rpt-br-split',`Active ${bc('Active')} · Completed ${bc('Completed')} · Cancelled ${bc('Cancelled')}`);
+  const due=bd('Active')+bd('Completed');
+  s('rpt-br-due',due?`Still due ${fmt(due)}`:'Nothing due');
+  s('rpt-st',r.staff_worked||0);s('rpt-st-t',`${rptMonthName(m)} · ${r.staff_count||0} active`);
+  s('rpt-ent',im.bills||0);
+  renderSvcRevReport(m);renderStaffPerfReport(m);renderClientReport(m);
 }
-async function renderSvcRevReport(){
-  const container=v('svcChart');if(!container)return;
-  const parent=container.parentElement;if(!parent)return;
-  const rows=await apiCall('GET','/reports/service-revenue');if(!rows)return;
-  if(!rows.length){parent.innerHTML='<div style="color:var(--ink4);font-size:12px;text-align:center;padding:20px">No service revenue data yet</div>';return;}
+async function renderSvcRevReport(m){
+  m=m||rptMonth();
+  const container=v('svcChart');
+  const parent=container?container.parentElement:v('svc-rev-box');if(!parent)return;
+  parent.id='svc-rev-box';
+  const rows=await apiCall('GET',`/reports/service-revenue?month=${m}`);if(!rows)return;
+  if(rptMonth()!==m)return;
+  if(!rows.length){parent.innerHTML=`<div style="color:var(--ink4);font-size:12px;text-align:center;padding:20px">No service revenue in ${rptMonthName(m)}</div>`;return;}
   const maxRev=rows[0]?.revenue||1;
   parent.style.height='auto';
-  parent.innerHTML=`<div style="overflow-y:auto;max-height:300px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:var(--surface);position:sticky;top:0"><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">#</th><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">Service</th><th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase">Count</th><th style="padding:8px 10px;text-align:right;font-size:10px;text-transform:uppercase">Revenue</th><th style="padding:8px 10px;font-size:10px">Bar</th></tr></thead><tbody>${rows.slice(0,20).map((r,i)=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;font-weight:600;color:${i<3?'var(--gold)':'var(--ink3)'}">${i+1}</td><td style="padding:7px 10px">${r.service_name}</td><td style="padding:7px 10px;text-align:center">${r.count||0}</td><td style="padding:7px 10px;text-align:right;font-weight:600">${fmt(r.revenue||0)}</td><td style="padding:7px 10px;min-width:80px"><div style="height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:${Math.round((r.revenue/maxRev)*100)}%;height:100%;background:var(--gold);border-radius:3px"></div></div></td></tr>`).join('')}</tbody></table></div>`;
+  parent.innerHTML=`<div style="font-size:10px;color:var(--ink3);margin-bottom:6px">${rptMonthName(m)} · after discount</div><div style="overflow-y:auto;max-height:300px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:var(--surface);position:sticky;top:0"><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">#</th><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">Service</th><th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase">Count</th><th style="padding:8px 10px;text-align:right;font-size:10px;text-transform:uppercase">Revenue</th><th style="padding:8px 10px;font-size:10px">Bar</th></tr></thead><tbody>${rows.slice(0,20).map((r,i)=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;font-weight:600;color:${i<3?'var(--gold)':'var(--ink3)'}">${i+1}</td><td style="padding:7px 10px">${esc(r.service_name)}</td><td style="padding:7px 10px;text-align:center">${r.count||0}</td><td style="padding:7px 10px;text-align:right;font-weight:600">${fmt(r.revenue||0)}</td><td style="padding:7px 10px;min-width:80px"><div style="height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:${Math.max(0,Math.round((r.revenue/maxRev)*100))}%;height:100%;background:var(--gold);border-radius:3px"></div></div></td></tr>`).join('')}</tbody></table></div>`;
 }
-async function renderStaffPerfReport(){
+async function renderClientReport(m){
+  m=m||rptMonth();
+  const nt=v('rpt-nvr-tb'),tt=v('rpt-top-tb');if(!nt||!tt)return;
+  const r=await apiCall('GET',`/reports/clients?month=${m}`);if(!r)return;
+  if(rptMonth()!==m)return;
+  const n=r.new||{},rt=r.returning||{};
+  nt.innerHTML=`<tr><td><b>New</b><br><small style="color:var(--ink3)">first bill this month</small></td><td style="text-align:center">${n.clients||0}</td><td style="text-align:right">${fmt(n.spent||0)}</td></tr>
+  <tr><td><b>Returning</b><br><small style="color:var(--ink3)">billed before too</small></td><td style="text-align:center">${rt.clients||0}</td><td style="text-align:right">${fmt(rt.spent||0)}</td></tr>
+  <tr style="border-top:2px solid var(--border)"><td><b>Total</b></td><td style="text-align:center"><b>${(n.clients||0)+(rt.clients||0)}</b></td><td style="text-align:right"><b>${fmt((n.spent||0)+(rt.spent||0))}</b></td></tr>`;
+  const top=r.top||[];
+  tt.innerHTML=top.length?top.map((c,i)=>`<tr><td style="font-weight:600;color:${i<3?'var(--gold)':'var(--ink3)'}">${i+1}</td><td><b>${esc(c.name)}</b>${c.is_new?' <small style="color:var(--emerald)">new</small>':''}<br><small style="color:var(--ink3)">${esc(c.phone||'')}</small></td><td style="text-align:center">${c.visits||0}</td><td style="text-align:center">${c.bills||0}</td><td style="text-align:right;font-weight:600">${fmt(c.spent||0)}</td></tr>`).join('')
+    :`<tr><td colspan="5" style="color:var(--ink4);padding:12px;text-align:center">No bills in ${rptMonthName(m)}</td></tr>`;
+}
+async function renderStaffPerfReport(m){
+  m=m||rptMonth();
   const tb=v('perf-tb');if(!tb)return;
-  const rows=await apiCall('GET','/reports/staff-performance');if(!rows)return;
-  if(!rows.length){tb.innerHTML='<tr><td colspan="4" style="text-align:center;color:var(--ink4);padding:16px">No staff data</td></tr>';return;}
+  // Same numbers as each staff card's month detail (server formula)
+  const rows=await apiCall('GET',`/reports/staff-performance?month=${m}`);if(!rows)return;
+  if(rptMonth()!==m)return;
+  if(!rows.length){tb.innerHTML='<tr><td colspan="5" style="text-align:center;color:var(--ink4);padding:16px">No staff data</td></tr>';return;}
   tb.innerHTML=rows.map(s=>{
-    const daysInMo=s.days_in_month||30;
-    const baseSalary=s.base_salary||0;
-    const perDay=baseSalary/daysInMo;
-    const dp=s.present_days||0;
-    const halfDays=s.half_day_count||0;
-    const effDays=dp>=halfDays?dp-(halfDays*0.5):dp+(halfDays*0.5);
-    // First 2 absent-day-equivalents/month are free (paid holiday); two
-    // half-days combine into one full-day-equivalent. Only equivalent
-    // days beyond the free allowance are deducted, at the per-day rate.
-    const fullAbsentDays=Math.max(0,daysInMo-dp-(s.day_off_count||0));
-    const absentEquivDays=fullAbsentDays+(halfDays*0.5);
-    const chargeableAbsentDays=Math.max(0,absentEquivDays-2);
-    const baseEarned=Math.round(baseSalary-(chargeableAbsentDays*perDay));
-    const morningPay=(s.morning_duty_count||0)*150;
-    const monthRev=s.monthly_revenue||0;
+    const dp=s.present_days||0,halfDays=s.half_day_count||0;
     const isFixed=s.salary_type==='fixed';
-    const commPct=isFixed?0:(monthRev>=100000?0.03:0.02);
-    const commAmt=isFixed?0:Math.round(monthRev*commPct);
-    const totalSalary=baseEarned+commAmt+morningPay;
-    const tierTxt=isFixed?'Fixed salary — no commission':(monthRev>=100000?'3% (≥₹1L)':'2% (<₹1L)');
+    const tierTxt=isFixed?'Fixed salary — no commission':((s.monthly_revenue||0)>=100000?'3% (≥₹1L)':'2% (<₹1L)');
+    const timing=s.timing_net||0;
     return `<tr>
     <td><b>${s.name}</b><br><small style="color:var(--ink3)">${s.role||''}</small></td>
     <td style="text-align:center">${s.services_count||0}<br><small style="color:var(--ink3)">${dp} days${halfDays?` (½×${halfDays})`:''}</small></td>
-    <td style="text-align:right">${fmt(monthRev)}<br><small style="color:var(--ink3)">${tierTxt}</small></td>
-    <td style="text-align:right;font-weight:600;color:var(--emerald)">${fmt(totalSalary)}<br><small style="color:var(--ink3)">base ${fmt(baseEarned)} + comm ${fmt(commAmt)}${morningPay?` + ${fmt(morningPay)} morning`:''}</small></td>
+    <td style="text-align:right">${fmt(s.monthly_revenue||0)}</td>
+    <td style="text-align:right">${fmt(s.commission_amt||0)}<br><small style="color:var(--ink3)">${tierTxt}</small></td>
+    <td style="text-align:right;font-weight:600;color:var(--emerald)">${fmt(s.total_salary||0)}<br><small style="color:var(--ink3)">base ${fmt(s.base_earned||0)} + comm ${fmt(s.commission_amt||0)}${s.morning_duty_pay?` + ${fmt(s.morning_duty_pay)} morning`:''}${timing?` ${timing>0?'+':'−'} ${fmt(Math.abs(timing))} timing`:''}</small></td>
   </tr>`;
   }).join('');
 }
@@ -6901,6 +6849,8 @@ async function loadAllNotifications(){
   let bridalCount=0,apptCount=0;
   try{bridalCount=await loadBridalNotifications()||0;}catch(e){}
   try{apptCount=await loadApptNotifications()||0;}catch(e){}
+  let inqCount=0;
+  try{inqCount=await loadInquiryNotifications()||0;}catch(e){}
 
   // Count total items in bell
   const list=v('notif-list');
@@ -6913,7 +6863,8 @@ async function loadAllNotifications(){
       const msgs=[];
       if(bridalCount>0) msgs.push(`💒 ${bridalCount} bridal booking${bridalCount>1?'s':''}`);
       if(apptCount>0) msgs.push(`📅 ${apptCount} appointment${apptCount>1?'s':''}`);
-      const memCount=total-bridalCount-apptCount;
+      if(inqCount>0) msgs.push(`📞 ${inqCount} inquir${inqCount>1?'ies':'y'} to follow up`);
+      const memCount=total-bridalCount-apptCount-inqCount;
       if(memCount>0) msgs.push(`👑 ${memCount} membership alert${memCount>1?'s':''}`);
       if(msgs.length){
         showNotifToast(msgs.join(' · '), total);
@@ -6960,7 +6911,7 @@ async function loadBridalNotifications(){
   const nowMin=now.getHours()*60+now.getMinutes();
   const todayStr=td();
   const tomDate=new Date(now);tomDate.setDate(tomDate.getDate()+1);
-  const tomStr=tomDate.toISOString().split('T')[0];
+  const tomStr=ymd(tomDate);
   const validDates=[todayStr,tomStr];
 
   const bookings=await apiCall('GET',`/bridal?limit=200&status=Active`).catch(()=>null);
@@ -7040,9 +6991,9 @@ async function loadBridalNotifications(){
           </div>
           <div style="display:flex;gap:5px;margin-top:5px;flex-wrap:wrap">
             ${phoneClean?`<a href="tel:${phoneClean}" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px;font-weight:700;text-decoration:none">📞 Call Now</a>`:''}
-            ${phoneClean?`<button onclick="sendMakeupReminderWa(${u.id},'${String(u.fn_name).replace(/'/g,'')}','${u.fn_date}','${u.fn_time||''}',this)" title="Send WhatsApp Reminder" style="background:#128C7E;color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:12px;line-height:1"><i class="fab fa-whatsapp"></i></button>`:''}
+            ${phoneClean?`<button onclick="sendMakeupReminderWa(${u.id},${jsq(u.fn_name)},'${u.fn_date}','${u.fn_time||''}',this)" title="Send WhatsApp Reminder" style="background:#128C7E;color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:12px;line-height:1"><i class="fab fa-whatsapp"></i></button>`:''}
             <button onclick="v('notif-panel').classList.remove('show');showBridalDetail(${u.id})" style="background:var(--sky);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">View Booking</button>
-            ${u.balance_due>0?`<button onclick="v('notif-panel').classList.remove('show');recordPayment(${u.id},'${String(u.name).replace(/'/g,'')}',${u.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">💰 Pay</button>`:''}
+            ${u.balance_due>0?`<button onclick="v('notif-panel').classList.remove('show');recordPayment(${u.id},${jsq(u.name)},${u.balance_due})" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">💰 Pay</button>`:''}
             <button onclick="v('notif-panel').classList.remove('show');go(null,'bridal');setTimeout(()=>editBridal(${u.id}),300)" style="background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">✏️ Edit</button>
             <button onclick="v('notif-panel').classList.remove('show');deleteBridal(${u.id},'${String(u.job_no).replace(/'/g,'')}').then(()=>loadAllNotifications())" style="background:var(--surface);color:var(--rose);border:1px solid var(--rose);border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px">🗑️ Delete</button>
           </div>
@@ -7064,7 +7015,7 @@ async function sendMakeupReminderWa(bookingId,fnName,fnDate,fnTime,btn){
 async function loadApptNotifications(){
   const todayStr=td();
   const tomDate=new Date();tomDate.setDate(tomDate.getDate()+1);
-  const tomStr=tomDate.toISOString().split('T')[0];
+  const tomStr=ymd(tomDate);
   const [todayAppts,tomAppts]=await Promise.all([
     apiCall('GET',`/appointments?appt_date=${todayStr}`).catch(()=>null),
     apiCall('GET',`/appointments?appt_date=${tomStr}`).catch(()=>null)
@@ -7111,14 +7062,131 @@ async function saveInquiry(){
     budget:parseFloat(v('inq-budget')?.value)||0,
     source:v('inq-source')?.value||'Walk-in',
     status:'New',
-    notes:v('inq-notes')?.value||''
+    notes:v('inq-notes')?.value||'',
+    follow_up:v('inq-follow')?.value||null
   });
   if(!r)return;
   toast('<i class="fas fa-check"></i> Inquiry saved!','var(--emerald)');
-  ['inq-name','inq-phone','inq-date','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
+  ['inq-name','inq-phone','inq-date','inq-follow','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
   const sf=v('inq-service');if(sf)sf.value='';
   v('inq-form').style.display='none';
   renderInquiries('');
+}
+
+const INQ_STATUSES=['New','Followed Up','Converted','Not Interested'];
+const INQ_LOST_REASONS=['Price','Date not free','Chose another salon','Other'];
+let _inqList=[];
+// "2026-12-24" -> "24 Dec"
+function dayMon(d){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(d||''));return m?`${parseInt(m[3])} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][parseInt(m[2])-1]}`:'';}
+function inqFollowChip(inq){
+  if(!inq.follow_up||!['New','Followed Up'].includes(inq.status))return '';
+  const due=inq.follow_up<=td();
+  return `<br><small style="color:${due?'var(--rose)':'var(--teal)'};font-weight:600"><i class="fas fa-bell"></i> Follow up ${inq.follow_up===td()?'today':dayMon(inq.follow_up)}</small>`;
+}
+function inqStatusInfo(inq){
+  const lines=[];
+  if(inq.last_contacted)lines.push(`Last contacted ${dayMon(inq.last_contacted)}`);
+  if(inq.status==='Not Interested'&&inq.lost_reason)lines.push(`Reason: ${esc(inq.lost_reason)}`);
+  if(inq.status==='Converted'&&inq.converted_to)lines.push(`→ ${esc(inq.converted_to.type)} ${esc(inq.converted_to.ref)}`);
+  return lines.length?`<div style="font-size:10px;color:var(--ink3);margin-top:3px">${lines.join('<br>')}</div>`:'';
+}
+function inqHistoryHtml(inq){
+  const h=inq.history||[];if(!h.length)return '';
+  return `<details style="margin-top:4px"><summary style="cursor:pointer;font-size:10px;color:var(--teal)">History (${h.length})</summary>${h.slice().reverse().map(x=>`<div style="font-size:10px">${esc(x.text)} ${dayMon(x.date)}</div>`).join('')}</details>`;
+}
+// Small chooser: resolves with the option clicked, or null when closed
+let _inqPickResolve=null;
+function inqPick(title,options){
+  return new Promise(res=>{
+    if(_inqPickResolve)_inqPickResolve(null);
+    _inqPickResolve=res;
+    v('inq-pick-title').textContent=title;
+    v('inq-pick-opts').innerHTML=options.map(o=>`<button class="btn btn-ghost" style="justify-content:center" onclick="inqPickDone(${jsq(o)})">${esc(o)}</button>`).join('');
+    v('inq-pick-modal').classList.add('show');
+  });
+}
+function inqPickDone(val){
+  v('inq-pick-modal').classList.remove('show');
+  const r=_inqPickResolve;_inqPickResolve=null;if(r)r(val);
+}
+// "Convert to booking": open the Bridal or Appointment form filled in; the
+// inquiry is marked Converted only after that booking has saved.
+let _inqConvert=null;
+async function convertInquiry(id){
+  const inq=_inqList.find(i=>i.id===id);if(!inq)return;
+  const kind=await inqPick(`Convert ${inq.name}'s inquiry to`,['Bridal','Appointment']);
+  if(!kind)return;
+  _inqConvert={id,kind,name:inq.name||'',phone:inq.phone||'',created:String(inq.created_at||'').substring(0,10)};
+  const ev=String(inq.event_date||'').substring(0,10);
+  if(kind==='Bridal'){
+    go(document.querySelector('.nb[data-sec="bridal"]'),'bridal');
+    const tab=document.querySelector(`.btab[onclick="bTab(this,'bride')"]`);if(tab)bTab(tab,'bride');
+    v('br-n').value=inq.name||'';v('br-ph').value=inq.phone||'';if(ev)v('br-wd').value=ev;
+    const nt=v('br-notes');if(nt&&inq.service&&!nt.value.trim())nt.value=`Inquiry: ${inq.service}`;
+    v('br-n')?.scrollIntoView({behavior:'smooth',block:'center'});
+  }else{
+    go(document.querySelector('.nb[data-sec="appt"]'),'appt');
+    v('a-name').value=inq.name||'';v('a-phone').value=inq.phone||'';v('a-date').value=ev||td();
+    const sel=v('a-svc');
+    if(sel&&inq.service){
+      if(![...sel.options].some(o=>o.value===inq.service)){const o=document.createElement('option');o.textContent=inq.service;sel.appendChild(o);}
+      sel.value=inq.service;
+    }
+    v('a-name')?.scrollIntoView({behavior:'smooth',block:'center'});
+  }
+  toast(`Fill in the rest and save — the inquiry becomes Converted once the ${kind==='Bridal'?'booking':'appointment'} is saved`,'var(--emerald)');
+}
+// After a bill / bridal booking / appointment saved: show the server's
+// "Inquiry from 22 Dec marked Converted" notes, and finish a "Convert to
+// booking" started from the Inquiry screen.
+async function inqAfterSave(kind,r,ref,name,phone){
+  const notes=(r&&r.inquiry_converted)||[];
+  const c=_inqConvert;
+  if(c&&c.kind===kind&&!notes.some(n=>n.id===c.id)){
+    _inqConvert=null;
+    const p10=x=>String(x||'').replace(/\D/g,'').slice(-10);
+    const same=(p10(phone)&&p10(phone)===p10(c.phone))||String(name||'').trim().toLowerCase()===c.name.trim().toLowerCase();
+    if(same||confirm(`Mark the inquiry from ${c.name} as Converted with this ${kind==='Bridal'?'booking':'appointment'}?`)){
+      const x=await apiCall('POST',`/inquiries/${c.id}/convert`,{type:kind,ref:String(ref)});
+      if(x&&x.note)notes.push(x);
+    }
+  }else if(c&&c.kind===kind)_inqConvert=null;
+  if(notes.length)setTimeout(()=>toast(`<i class="fas fa-user-check"></i> ${notes.map(n=>esc(n.note)).join('<br>')}`,'var(--emerald)'),2600);
+  if(notes.length&&v('sec-inquiry')?.classList.contains('on'))renderInquiries('');
+}
+async function renderDashFollowUps(){
+  const el=v('dash-fu-list');if(!el)return;
+  const rows=await apiCall('GET','/inquiries/follow-ups');
+  if(!rows){el.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:12px;text-align:center">Failed to load</div>';return;}
+  if(!rows.length){el.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:12px;text-align:center">No inquiries to follow up today</div>';return;}
+  el.innerHTML=rows.map(i=>`<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
+    <div style="width:8px;height:8px;border-radius:50%;background:${i.overdue?'var(--rose)':'var(--emerald)'};flex-shrink:0"></div>
+    <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.name)}</div><div style="font-size:10px;color:var(--ink3)">${esc(i.service||'—')} · ${esc(i.phone||'—')}${i.last_contacted?` · last contacted ${dayMon(i.last_contacted)}`:''}</div></div>
+    <span style="font-size:10px;color:${i.overdue?'var(--rose)':'var(--emerald)'}">${i.overdue?'Was due '+dayMon(i.follow_up):'Today'}</span>
+  </div>`).join('')+`<div style="text-align:right;margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="go(document.querySelector('.nb[data-sec=&quot;inquiry&quot;]'),'inquiry')">Open Inquiry</button></div>`;
+}
+async function loadInquiryNotifications(){
+  const rows=await apiCall('GET','/inquiries/follow-ups');
+  if(!rows||!rows.length)return 0;
+  const list=v('notif-list');if(!list)return 0;
+  const pip=v('notif-pip');if(pip)pip.style.display='block';
+  rows.forEach(i=>{
+    const phoneClean=(i.phone||'').replace(/[^0-9]/g,'');
+    list.insertAdjacentHTML('beforeend',`
+      <div class="notif-item" style="border-left:3px solid var(--emerald);animation:notifSlideIn .3s ease">
+        <div class="notif-ico" style="background:#e8f5ee;font-size:16px">📞</div>
+        <div style="flex:1;min-width:0">
+          <div class="notif-text" style="font-weight:700;font-size:12px">${esc(i.name)}</div>
+          <div style="font-size:11px;color:var(--ink2);margin-top:2px">Inquiry: ${esc(i.service||'—')}</div>
+          <div style="font-size:10px;color:var(--ink3);margin-top:1px">📞 ${esc(i.phone||'—')}${i.last_contacted?` · last contacted ${dayMon(i.last_contacted)}`:''}</div>
+          <div style="color:${i.overdue?'var(--rose)':'var(--emerald)'};font-weight:700;font-size:11px;margin-top:2px">${i.overdue?'FOLLOW UP (was due '+dayMon(i.follow_up)+')':'FOLLOW UP TODAY'}</div>
+          <div style="display:flex;gap:5px;margin-top:5px">
+            ${phoneClean?`<a href="tel:${phoneClean}" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px;font-weight:700;text-decoration:none">📞 Call Now</a>`:''}
+          </div>
+        </div>
+      </div>`);
+  });
+  return rows.length;
 }
 
 async function renderInquiries(search){
@@ -7127,30 +7195,36 @@ async function renderInquiries(search){
   const sf=v('inq-status-filter')?.value||'';
   let path='/inquiries?x=1';
   if(search)path+=`&search=${encodeURIComponent(search)}`;
-  if(sf)path+=`&status=${encodeURIComponent(sf)}`;
-  const list=await apiCall('GET',path);
-  if(!list){tb.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
-  if(!list.length){tb.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--ink4);padding:20px">No inquiries found</td></tr>';return;}
+  const all=await apiCall('GET',path);
+  if(!all){tb.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
+  _inqList=all;
+  // Every inquiry is counted; Converted ones are only listed when "Converted" is chosen
+  const cnt={};all.forEach(i=>{cnt[i.status]=(cnt[i.status]||0)+1;});
+  const ce=v('inq-counts');
+  if(ce)ce.textContent=`${all.length} inquir${all.length===1?'y':'ies'}: `+INQ_STATUSES.map(st=>`${st} ${cnt[st]||0}`).join(' · ');
+  const list=sf?all.filter(i=>i.status===sf):all.filter(i=>i.status!=='Converted');
+  if(!list.length){tb.innerHTML=`<tr><td colspan="9" style="text-align:center;color:var(--ink4);padding:20px">No inquiries found${!sf&&cnt.Converted?' (Converted ones: choose "Converted" in the filter)':''}</td></tr>`;return;}
   const sc={'New':'var(--teal)','Followed Up':'var(--amber)','Converted':'var(--emerald)','Not Interested':'var(--rose)'};
   tb.innerHTML=list.map(inq=>{
     const created=String(inq.created_at||'').substring(0,10);
     const dateShow=String(inq.event_date||'').substring(0,10)||'—';
     return `<tr>
-    <td><b>${inq.name}</b><br><small style="color:var(--ink3)">${created}</small></td>
+    <td><b>${inq.name}</b><br><small style="color:var(--ink3)">${created}</small>${inqFollowChip(inq)}</td>
     <td>${inq.phone||'—'}</td><td>${inq.service||'—'}</td><td>${dateShow}</td>
     <td>${inq.budget?fmt(inq.budget):'—'}</td><td>${inq.source||'—'}</td>
     <td><select onchange="updateInqStatus(${inq.id},this.value)" style="border:1px solid var(--border);border-radius:5px;padding:3px 6px;font-size:11px;color:${sc[inq.status]||'var(--ink)'}">
       ${['New','Followed Up','Converted','Not Interested'].map(s=>`<option ${inq.status===s?'selected':''}>${s}</option>`).join('')}
-    </select></td>
-    <td style="max-width:120px;font-size:11px;color:var(--ink3)">${inq.notes||'—'}</td>
+    </select>${inqStatusInfo(inq)}</td>
+    <td style="max-width:120px;font-size:11px;color:var(--ink3)">${inq.notes||'—'}${inqHistoryHtml(inq)}</td>
     <td style="white-space:nowrap">
-      <button onclick="sendInquiryWa(${inq.id},'${inq.phone||''}','${inq.name.replace(/'/g,'')}')" style="background:none;border:none;cursor:pointer;font-size:16px" title="Send WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>
+      <button onclick="sendInquiryWa(${inq.id},${jsq(inq.phone||'')},${jsq(inq.name)})" style="background:none;border:none;cursor:pointer;font-size:16px" title="Send WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>
       <div style="position:relative;display:inline-block">
         <button onclick="toggleRowMenu('inq-menu-${inq.id}')" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;font-weight:700;color:var(--ink3)">⋮</button>
         <div id="inq-menu-${inq.id}" class="row-dropdown-menu" style="display:none;position:absolute;right:0;top:110%;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:99;min-width:150px;overflow:hidden">
-          <div onclick="sendInquiryBooklet(${inq.id},'${inq.name.replace(/'/g,'')}');toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-file-pdf" style="width:14px;color:var(--amber)"></i> Send Booklet</div>
+          ${inq.status!=='Converted'?`<div onclick="convertInquiry(${inq.id});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-calendar-plus" style="width:14px;color:var(--emerald)"></i> Convert to booking</div>`:''}
+          <div onclick="sendInquiryBooklet(${inq.id},${jsq(inq.name)});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-file-pdf" style="width:14px;color:var(--amber)"></i> Send Booklet</div>
           <div onclick="editInquiry(${inq.id});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-edit" style="width:14px;color:var(--teal)"></i> Edit</div>
-          <div onclick="deleteInquiry(${inq.id},'${inq.name.replace(/'/g,'')}');toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
+          <div onclick="deleteInquiry(${inq.id},${jsq(inq.name)});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
         </div>
       </div>
     </td>
@@ -7159,7 +7233,13 @@ async function renderInquiries(search){
 }
 
 async function updateInqStatus(id,status){
-  await apiCall('PUT',`/inquiries/${id}`,{status});
+  const body={status};
+  if(status==='Not Interested'){
+    const reason=await inqPick('Why is the client not interested?',INQ_LOST_REASONS);
+    if(!reason){renderInquiries('');return;}   // nothing chosen: no change
+    body.lost_reason=reason;
+  }
+  await apiCall('PUT',`/inquiries/${id}`,body);
   renderInquiries('');
 }
 
@@ -7179,6 +7259,7 @@ async function editInquiry(id){
   v('inq-budget').value=inq.budget||'';
   v('inq-source').value=inq.source||'Walk-in';
   v('inq-notes').value=inq.notes||'';
+  v('inq-follow').value=inq.follow_up||'';
   v('inq-form').style.display='block';
   // Change save to update
   const btn=document.querySelector('#inq-form .btn-emerald');
@@ -7189,8 +7270,10 @@ async function editInquiry(id){
 async function updateInquiry(id){
   const name=v('inq-name')?.value.trim();
   if(!name){toast('Enter name','var(--rose)');return;}
+  const phone=v('inq-phone')?.value.trim();
+  if(!phone){toast('Enter phone number','var(--rose)');return;}
   const r=await apiCall('PUT',`/inquiries/${id}`,{
-    name,phone:v('inq-phone')?.value||'',
+    name,phone,follow_up:v('inq-follow')?.value||'',
     service:v('inq-service')?.value||'',
     date:v('inq-date')?.value||null,
     budget:parseFloat(v('inq-budget')?.value)||0,
@@ -7199,7 +7282,7 @@ async function updateInquiry(id){
   });
   if(!r)return;
   toast('Inquiry updated','var(--teal)');
-  ['inq-name','inq-phone','inq-date','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
+  ['inq-name','inq-phone','inq-date','inq-follow','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
   v('inq-form').style.display='none';
   const btn=document.querySelector('#inq-form .btn-emerald');
   if(btn){btn.textContent='Save Inquiry';btn.setAttribute('onclick','saveInquiry()');}
@@ -7213,7 +7296,7 @@ async function sendInquiryWa(id,phone,name){
   if(!phone){toast('No phone number for this inquiry','var(--rose)');return;}
   const r=await apiCall('POST',`/inquiries/${id}/whatsapp`);
   if(!r)return;
-  if(r.success)toast('<i class="fas fa-check"></i> WhatsApp sent to '+name,'var(--emerald)');
+  if(r.success){toast('<i class="fas fa-check"></i> WhatsApp sent to '+name,'var(--emerald)');renderInquiries('');}
   else toast('WhatsApp send failed: '+(r.error||'Unknown error'),'var(--rose)');
 }
 
@@ -7246,7 +7329,7 @@ async function sendInquiryBooklet(id,name){
   // public URL) — code-complete now, confirm once the domain is set up.
   const r=await apiCall('POST',`/inquiries/${id}/whatsapp/booklet`);
   if(!r)return;
-  if(r.success)toast('<i class="fas fa-check"></i> Booklet sent to '+name,'var(--emerald)');
+  if(r.success){toast('<i class="fas fa-check"></i> Booklet sent to '+name,'var(--emerald)');renderInquiries('');}
   else toast('Booklet send failed: '+(r.error||'Unknown error'),'var(--rose)');
 }
 
@@ -7284,6 +7367,23 @@ function clearDeClientChip(){
   if(chip)chip.remove();
 }
 
+// Unused appointment advances of this phone come off the bill
+// automatically, as a "Less: appointment advance" line staff can remove.
+let _apptAdvRemoved=new Set();
+async function applyApptAdvance(phone){
+  const list=await apiCall('GET',`/appointments/advance-available?phone=${encodeURIComponent(phone)}`);
+  if(v('de-ph')?.value!==phone)return;
+  const before=selectedSvcs.filter(x=>x.isApptAdv).map(x=>x.apptId).join(',');
+  selectedSvcs=selectedSvcs.filter(x=>!x.isApptAdv);
+  (list||[]).filter(a=>!_apptAdvRemoved.has(a.appt_id)).forEach(a=>selectedSvcs.push({
+    name:`Less: appointment advance (Appt: ${a.appt_id})`,price:-a.amount,qty:1,staffId:null,staff:null,
+    isApptAdv:true,apptId:a.appt_id,apptInfo:a}));
+  const now=selectedSvcs.filter(x=>x.isApptAdv);
+  if(now.map(x=>x.apptId).join(',')!==before){
+    if(now.length)toast(`<i class="fas fa-calendar-check"></i> Appointment advance ${fmt(-now.reduce((t,x)=>t+x.price,0))} taken off this bill`,'var(--teal)');
+    renderSelSvcs();deBill();
+  }
+}
 async function detectClientByPhone(phone){
   if(!phone||phone.replace(/[^0-9]/g,'').length<8)return;
   const r=await apiCall('GET',`/clients/lookup?phone=${encodeURIComponent(phone)}`);
@@ -7292,9 +7392,10 @@ async function detectClientByPhone(phone){
   // faster later one and show a stale/wrong client — only apply this result
   // if the field still holds the same number that was actually looked up.
   if(v('de-ph')?.value!==phone)return;
+  applyApptAdvance(phone);
   if(!r){clearDeClientChip();return;} // no match (new client, or number no longer matches anyone)
-  // Pre-fill name
-  const nameEl=v('de-n');if(nameEl&&!nameEl.value)nameEl.value=r.name||'';
+  // Phone matched a client: the Name box always shows that client's name
+  const nameEl=v('de-n');if(nameEl&&r.name)nameEl.value=r.name;
   // Show client info chip
   let chip=v('de-client-chip');
   if(!chip){
@@ -7445,8 +7546,13 @@ async function sendMembershipExpiryWa(clientId,btn){
 async function loadMemInactivityNotifications(){
   const res=await apiCall('GET','/dashboard/membership-inactivity');
   if(!res)return;
-  const {discontinued=[],warnings=[]}=res;
+  const {warnings=[]}=res;
+  // The night job lists members it stopped in the last 24h; show each one
+  // only once on this device (the list is the same on every app open).
+  const seen=JSON.parse(localStorage.getItem('sn_disc_seen')||'[]');
+  const discontinued=(res.discontinued||[]).filter(d=>!seen.includes(d.membership_db_id));
   if(discontinued.length){
+    localStorage.setItem('sn_disc_seen',JSON.stringify(seen.concat(discontinued.map(d=>d.membership_db_id)).slice(-200)));
     discontinued.forEach(d=>{
       toast(`⚠️ ${d.name}'s Exclusive membership was auto-discontinued (no visit in 2 months) — moved to Regular`,'var(--rose)');
     });
@@ -7522,7 +7628,7 @@ async function reactivateMembership(clientId, oldMemId){
   // whatever leftover dates the form may have had from before.
   const emStart=v('em-start');if(emStart)emStart.value=td();
   const emExpiry=v('em-expiry');
-  if(emExpiry){const d=new Date();d.setFullYear(d.getFullYear()+1);emExpiry.value=d.toISOString().split('T')[0];}
+  if(emExpiry){const d=new Date();d.setFullYear(d.getFullYear()+1);emExpiry.value=ymd(d);}
   // Make it obvious what this date means here specifically, so it doesn't
   // get mistaken for "her original join date" and reset back to that.
   const startHint=v('em-start-hint');
@@ -7541,47 +7647,27 @@ async function convertToExclusive(clientId){
   const expiryDate=v('em-expiry')?.value||'';
   const midOverride=(v('em-mid')?.value||'').trim()||null;
 
-  // Step 1: Update existing client details
-  await apiCall('PUT',`/clients/${clientId}`,{
-    name:nm,phone:ph,
+  // One save: the client's details, the membership (a reactivated ID keeps
+  // its points history) and its fee bill dated today — all or nothing.
+  const mem=await apiCall('POST','/clients/enrol',{
+    client_id:clientId,name:nm,phone:ph,
     birthday:(v('em-dob')?.value||'').trim()||null,
     anniversary:(v('em-ann')?.value||'').trim()||null,
     preferred_staff:(v('em-pstaff')?.value||'').trim()||null,
     preferences:(v('em-notes')?.value||'').trim()||null,
     gender:(v('em-gender')?.value||'').trim()||null,
-    address:(v('em-addr')?.value||'').trim()||null
+    address:(v('em-addr')?.value||'').trim()||null,
+    fee_paid:fee,start_date:startDate,expiry_date:expiryDate||null,membership_id:midOverride,pay_method:payMethod
   });
-
-  // Step 2: Enroll membership — starts with 20 gift points only; points
-  // accrue from visits after the join date, not before. membership_id is
-  // passed through so a reactivated (Discontinued) ID, or any manual edit
-  // of the suggested ID, actually reaches the backend instead of always
-  // getting a fresh auto-generated one.
-  const mem=await apiCall('POST',`/clients/${clientId}/membership`,{
-    fee_paid:fee,start_date:startDate,
-    expiry_date:expiryDate||null,membership_id:midOverride
-  });
-  if(!mem){
-    // Membership may already exist — fetch and show it
-    const existMems=await apiCall('GET',`/clients/${clientId}/membership`);
-    if(existMems&&existMems.length&&existMems[0].status==='Active'){
-      toast('<i class="fas fa-crown" style="color:var(--gold)"></i> '+nm+' already has Membership ID: '+existMems[0].membership_id+' — details updated!','var(--gold)');
-      _crmActiveType='Exclusive';renderClients('');renderDailyView();updateDash();
-      document.querySelectorAll('.crm-tab').forEach(t=>{t.style.color='var(--ink3)';t.style.borderBottomColor='transparent';});
-      const exclTab=document.querySelector('.crm-tab[onclick*="Exclusive"]');
-      if(exclTab){exclTab.style.color='var(--sky)';exclTab.style.borderBottomColor='var(--sky)';}
-    }
-    // else: apiCall already showed the real server error above — don't overwrite it
+  if(!mem)return;  // apiCall showed the server's message; nothing was saved
+  if(mem.already_active){
+    toast('<i class="fas fa-crown" style="color:var(--gold)"></i> '+nm+' already has Membership ID: '+mem.membership_id+' — details updated!','var(--gold)');
+    _crmActiveType='Exclusive';renderClients('');renderDailyView();updateDash();
+    document.querySelectorAll('.crm-tab').forEach(t=>{t.style.color='var(--ink3)';t.style.borderBottomColor='transparent';});
+    const exclTab=document.querySelector('.crm-tab[onclick*="Exclusive"]');
+    if(exclTab){exclTab.style.color='var(--sky)';exclTab.style.borderBottomColor='var(--sky)';}
     return;
   }
-
-  // Step 4: Auto Daily Entry for fee
-  await apiCall('POST','/entries',{
-    client_name:nm+' (Membership - '+mem.membership_id+')',
-    phone:ph,entry_date:startDate,visit_type:'Membership',
-    items:[{service_name:'Saundarya Exclusive Membership',price:fee,qty:1,line_total:fee,staff_id:null,staff_name:null}],
-    discount:0,pay_method:payMethod,remarks:'Membership ID: '+mem.membership_id
-  });
 
   toast(`<i class="fas fa-crown" style="color:var(--gold)"></i> ${nm} is now ⭐ Exclusive Member! ID: ${mem.membership_id} · Starting pts: 20`,'var(--gold)');
 
@@ -7602,12 +7688,37 @@ async function convertToExclusive(clientId){
 }
 
 
-async function renewMembership(clientId){
-  if(!confirm('Renew membership for 12 months?'))return;
-  const r=await apiCall('POST',`/clients/${clientId}/membership/renew`);
+// Renew: asks the renewal fee and how it was paid; the fee is saved as a
+// bill (dated today) together with the renewal — all or nothing.
+function renewMembership(clientId){
+  const modal=v('inv-modal');if(!modal)return;
+  const fs='width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:13px;background:var(--surface)';
+  modal.innerHTML=`<div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
+  <div style="background:var(--surface);border-radius:var(--r12);padding:24px;width:360px;max-width:95vw;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
+    <div style="font-size:15px;font-weight:700;color:var(--ink);margin-bottom:4px"><i class="fas fa-redo" style="color:var(--teal)"></i> Renew membership for 12 months</div>
+    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">The renewal fee is saved as a bill dated today.</div>
+    <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:4px">Renewal fee (₹)</label>
+    <input id="rn-fee" type="number" min="0" value="1000" style="${fs};margin-bottom:10px">
+    <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:4px">Payment method</label>
+    <select id="rn-pay" style="${fs};margin-bottom:16px"><option>Cash</option><option>GPay/UPI</option><option>Card</option></select>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button onclick="closeInvModal()" style="background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:6px;padding:8px 16px;cursor:pointer;font-size:12px">Cancel</button>
+      <button id="rn-save" onclick="submitRenewal(${clientId})" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-check"></i> Renew</button>
+    </div>
+  </div>`;
+  modal.style.display='flex';
+}
+function submitRenewal(clientId){return withSaveLock('renew',v('rn-save'),()=>_submitRenewal(clientId));}
+async function _submitRenewal(clientId){
+  const fee=parseFloat(v('rn-fee')?.value);
+  if(isNaN(fee)||fee<0){toast('Enter the renewal fee','var(--rose)');return;}
+  const r=await apiCall('POST',`/clients/${clientId}/membership/renew`,{fee_paid:fee,pay_method:v('rn-pay')?.value||'Cash'});
   if(!r)return;
-  toast('<i class="fas fa-check"></i> Membership renewed until '+r.new_expiry,'var(--teal)');
+  closeInvModal();
+  toast('<i class="fas fa-check"></i> Membership renewed until '+r.new_expiry+(r.fee_entry_id?' · fee bill saved':''),'var(--teal)');
   loadMemNotifications();
+  if(typeof renderDailyView==='function')renderDailyView();
+  if(typeof updateDash==='function')updateDash();
 }
 
 function toggleMidEdit(clientId){
@@ -7667,7 +7778,8 @@ async function _loadMemberProfile(clientId){
   // from net_total. That guarantees the two numbers can never drift apart.
   let ptsLogs=[];
   if(mem){
-    ptsLogs=await apiCall('GET',`/clients/${clientId}/membership/points-log`)||[];
+    // every membership the client had, so older invoices keep their points
+    ptsLogs=await apiCall('GET',`/clients/${clientId}/membership/points-log?scope=all`)||[];
   }
   const _ptsByInv={};
   ptsLogs.forEach(l=>{
@@ -7754,10 +7866,10 @@ async function _loadMemberProfile(clientId){
   <!-- ACTIONS -->
   <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:12px">
     <button class="smp-btn" onclick="closeInvModal();editClient(${clientId})"><i class="fas fa-edit" style="color:var(--teal)"></i> Edit</button>
-    <button class="smp-btn" style="border-color:var(--rose);color:var(--rose)" onclick="deleteClient(${clientId},'${client.name.replace(/'/g,'')}')"><i class="fas fa-trash"></i> Delete</button>
+    <button class="smp-btn" style="border-color:var(--rose);color:var(--rose)" onclick="deleteClient(${clientId},${jsq(client.name)})"><i class="fas fa-trash"></i> Delete</button>
     ${client.phone?`<a class="smp-btn" href="tel:${client.phone}" style="background:#25D366;border-color:#25D366;color:#fff"><i class="fab fa-whatsapp"></i> Call</a>`:'<span></span>'}
     <button class="smp-btn" style="background:var(--gold);border-color:var(--gold);color:#fff" onclick="renewMembership(${clientId})"><i class="fas fa-sync"></i> Renew</button>
-    <button class="smp-btn" style="background:var(--teal);border-color:var(--teal);color:#fff" onclick="closeInvModal();fillDailyEntryForClient('${client.name.replace(/'/g,'')}','${client.phone||''}')"><i class="fas fa-receipt"></i> New Bill</button>
+    <button class="smp-btn" style="background:var(--teal);border-color:var(--teal);color:#fff" onclick="closeInvModal();fillDailyEntryForClient(${jsq(client.name)},${jsq(client.phone||'')})"><i class="fas fa-receipt"></i> New Bill</button>
   </div>
 
   <!-- MEMBER DETAILS -->
@@ -7903,11 +8015,40 @@ async function redeemPoints(clientId){
   await _loadMemberProfile(clientId);
 }
 
+// One points-history row (shared by the current and earlier memberships).
+function ptsRowHtml(l){
+  const isRedeem=l.entry_type==='redeem';
+  const sign=isRedeem?'−':'+';
+  const color=isRedeem?'var(--rose)':'var(--emerald)';
+  const bg=isRedeem?'#fff0f0':'#e8f5ee';
+  return `<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(201,168,76,.12);font-size:11px">
+      <div style="width:26px;height:26px;border-radius:50%;background:${bg};display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:${color};flex-shrink:0">${sign}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;color:var(--ink)">${l.notes||l.entry_type}</div>
+        <div style="color:var(--ink3);font-size:10px">${String(l.created_at||'').substring(0,16)}</div>
+      </div>
+      <div style="text-align:right;flex-shrink:0">
+        <div style="font-weight:700;font-size:13px;color:${color}">${sign}${l.points} ⭐</div>
+        <div style="font-size:9px;color:var(--ink3)">balance: ${l.running_balance}</div>
+      </div>
+    </div>`;
+}
+// Points history: the CURRENT membership (matches the card), then any
+// earlier memberships underneath, each under its own heading (read-only).
 async function loadPtsHistory(clientId){
   const box=v(`pts-history-${clientId}`);if(!box)return;
-  const logs=await apiCall('GET',`/clients/${clientId}/membership/points-log`);
+  const [logs,older]=await Promise.all([
+    apiCall('GET',`/clients/${clientId}/membership/points-log`),
+    apiCall('GET',`/clients/${clientId}/membership/points-log/older`)
+  ]);
+  const olderHtml=(older||[]).filter(m=>m.rows&&m.rows.length).map(m=>`
+    <div style="padding:8px 10px;margin-top:6px;background:var(--bg);border-top:1px dashed var(--border);font-size:10px;font-weight:700;color:var(--ink3);text-transform:uppercase;letter-spacing:.04em">
+      Earlier membership ${m.membership_id} — ${m.status}
+      <span style="font-weight:400;text-transform:none;letter-spacing:0">· +${m.earned} earned · −${m.used} used · balance ${m.balance}</span>
+    </div>
+    <div style="opacity:.75">${m.rows.map(ptsRowHtml).join('')}</div>`).join('');
   if(!logs||!logs.length){
-    box.innerHTML='<div style="text-align:center;padding:12px;color:var(--ink4);font-size:11px">No points history yet</div>';
+    box.innerHTML='<div style="text-align:center;padding:12px;color:var(--ink4);font-size:11px">No points history yet</div>'+olderHtml;
     return;
   }
 
@@ -7928,23 +8069,7 @@ async function loadPtsHistory(clientId){
     </div>`;
 
   // Render history rows
-  box.innerHTML=logs.map(l=>{
-    const isRedeem=l.entry_type==='redeem';
-    const sign=isRedeem?'−':'+';
-    const color=isRedeem?'var(--rose)':'var(--emerald)';
-    const bg=isRedeem?'#fff0f0':'#e8f5ee';
-    return `<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(201,168,76,.12);font-size:11px">
-      <div style="width:26px;height:26px;border-radius:50%;background:${bg};display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:${color};flex-shrink:0">${sign}</div>
-      <div style="flex:1;min-width:0">
-        <div style="font-weight:600;color:var(--ink)">${l.notes||l.entry_type}</div>
-        <div style="color:var(--ink3);font-size:10px">${String(l.created_at||'').substring(0,16)}</div>
-      </div>
-      <div style="text-align:right;flex-shrink:0">
-        <div style="font-weight:700;font-size:13px;color:${color}">${sign}${l.points} ⭐</div>
-        <div style="font-size:9px;color:var(--ink3)">balance: ${l.running_balance}</div>
-      </div>
-    </div>`;
-  }).join('');
+  box.innerHTML=logs.map(ptsRowHtml).join('')+olderHtml;
 }
 
 // ═══════════════════════════════════════════
@@ -8171,7 +8296,6 @@ function clearBridalFilters(){
     </div>
     <div id="lm-err" style="display:none;background:var(--rose-l);color:var(--rose);border:1px solid var(--rose-b);border-radius:var(--r6);padding:8px 12px;font-size:12px;margin-bottom:12px;text-align:center"></div>
     <button id="lm-btn" onclick="doLogin()" style="width:100%;background:var(--emerald);color:#fff;border:none;border-radius:var(--r8);padding:12px;font-size:13px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;display:flex;align-items:center;justify-content:center;gap:8px"><i class="fas fa-sign-in-alt"></i> Login</button>
-    <div style="text-align:center;margin-top:14px;font-size:10px;color:var(--ink4)">Default: admin / Admin@Saundarya2024</div>
   </div>
 </div>
 <!-- INVOICE MODAL -->
