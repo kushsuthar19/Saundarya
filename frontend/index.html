@@ -810,6 +810,7 @@ table tbody tr:hover td{background:var(--bg2)}
       </div>
       <div class="fl"><label><i class="fas fa-user-tie"></i>Staff</label><select id="a-staff"><option value="">Select staff</option></select></div>
       <div class="fl"><label><i class="fas fa-rupee-sign"></i>Advance (₹)</label><input type="number" id="a-adv" placeholder="0"></div>
+      <div class="fl"><label><i class="fas fa-wallet"></i>Advance paid by</label><select id="a-adv-pay"><option>Cash</option><option>GPay/UPI</option><option>Card</option></select></div>
       <div class="fl"><label><i class="fas fa-info-circle"></i>Status</label>
         <select id="a-status"><option>Confirmed</option><option>Pending</option><option>Completed</option><option>Cancelled</option></select>
       </div>
@@ -1539,6 +1540,7 @@ table tbody tr:hover td{background:var(--bg2)}
     <div class="ow"><table><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Visits</th><th>Spent</th><th>Staff</th><th>Notes</th><th>Action</th></tr></thead>
       <tbody id="cl-tbody"><tr><td colspan="10" style="text-align:center;color:var(--ink4);padding:20px">No clients yet</td></tr></tbody>
     </table></div>
+    <div id="cl-pager" style="display:none;padding:10px 14px;gap:4px;align-items:center;flex-wrap:wrap;font-size:11px"></div>
   </div>
 </div>
 
@@ -2469,6 +2471,8 @@ function renderSelSvcs(){
 function removeSelSvc(i){
   const removed=selectedSvcs[i];
   selectedSvcs.splice(i,1);
+  // staff took the appointment advance off this bill: don't add it again
+  if(removed&&removed.isApptAdv)_apptAdvRemoved.add(removed.apptId);
   // If this was a split row, redistribute the original price across
   // whichever sibling rows are still left (or fully restore the one
   // that's left if it's down to a single row again).
@@ -2649,13 +2653,33 @@ function applyRole(){
 // ═══════════════════════════════════════════════════════════════
 // APPOINTMENTS
 // ═══════════════════════════════════════════════════════════════
-async function saveAppt(){
+// The staff picked in the form: name and staff id (Q4).
+function apptStaff(){
+  const sel=v('a-staff');const o=sel?.options[sel.selectedIndex];
+  return {name:sel?.value||null,id:o?.dataset?.id?parseInt(o.dataset.id):null};
+}
+function time12(t){
+  const m=/^(\d{1,2}):(\d{2})/.exec(t||'');if(!m)return t||'';
+  const h=+m[1];return `${h%12||12}:${m[2]} ${h<12?'AM':'PM'}`;
+}
+// Owner wants a warning only: same staff, same date and time already booked.
+async function apptClashOk(date,time,staff,selfId){
+  if(!date||!time||!staff.name)return true;
+  const rows=await apiCall('GET',`/appointments?appt_date=${encodeURIComponent(date)}`);
+  const clash=(rows||[]).find(a=>a.id!==selfId&&a.status!=='Cancelled'&&String(a.appt_time||'').slice(0,5)===time.slice(0,5)
+    &&(staff.id&&a.staff_id?a.staff_id===staff.id:a.staff_name===staff.name));
+  return !clash||confirm(`${staff.name} already has an appointment at ${time12(time)}. Save anyway?`);
+}
+function saveAppt(){return withSaveLock('appt',v('appt-save-btn'),_saveAppt);}
+async function _saveAppt(){
   const nm=v('a-name').value.trim();if(!nm){toast('Enter client name','var(--rose)');return;}
+  const st=apptStaff(),date=v('a-date').value||null,time=v('a-time').value||null;
+  if(!await apptClashOk(date,time,st,null))return;
   const r=await apiCall('POST','/appointments',{
     client_name:nm,phone:v('a-phone').value||null,
-    service:v('a-svc').value||null,appt_date:v('a-date').value||null,
-    appt_time:v('a-time').value||null,staff_name:v('a-staff').value||null,
-    advance:parseFloat(v('a-adv').value)||0,
+    service:v('a-svc').value||null,appt_date:date,
+    appt_time:time,staff_name:st.name,staff_id:st.id,
+    advance:parseFloat(v('a-adv').value)||0,advance_pay_method:v('a-adv-pay')?.value||'Cash',
     status:v('a-status')?.value||'Confirmed',notes:v('a-notes')?.value||null
   });
   if(!r)return;
@@ -2664,6 +2688,7 @@ async function saveAppt(){
 }
 function clearAppt(){
   ['a-name','a-phone','a-svc','a-time','a-adv'].forEach(id=>{const el=v(id);if(el)el.value='';});
+  const ap=v('a-adv-pay');if(ap)ap.value='Cash';
   v('a-date').value=td();
   const ss=v('a-status');if(ss)ss.value='Confirmed';
 }
@@ -2672,6 +2697,8 @@ async function updApptStatus(id,status){
   const r=await apiCall('PATCH',`/appointments/${id}/status?status=${encodeURIComponent(status)}`);
   if(r){toast(`Status → ${status}`,'var(--teal)');renderApptTbl();}
 }
+// "2026-12-23" (or with a time) -> "23/12/2026"
+function ddmmyyyy(d){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(d||''));return m?`${m[3]}/${m[2]}/${m[1]}`:(d||'');}
 async function renderApptTbl(){
   const tb=v('a-tbody');if(!tb)return;
   tb.innerHTML='<tr><td colspan="10" style="text-align:center;padding:20px"><i class="fas fa-spinner fa-spin"></i></td></tr>';
@@ -2681,7 +2708,7 @@ async function renderApptTbl(){
   const fsort=v('a-fsort')?.value||'date_desc';
   const fmonth=v('a-fmonth')?.value||'';
 
-  let path='/appointments?limit=500';
+  let path='/appointments?x=1';
   if(srch)path+=`&search=${encodeURIComponent(srch)}`;
   if(fstt)path+=`&status=${encodeURIComponent(fstt)}`;
 
@@ -2742,7 +2769,8 @@ async function renderApptTbl(){
       </td>
     </tr>`;
 
-    Object.entries(dates).sort((a,b)=>a[0]>b[0]?1:-1).forEach(([dKey,appts])=>{
+    // Days inside each month: newest first (oldest first only when that sort is chosen)
+    Object.entries(dates).sort((a,b)=>fsort==='date_asc'?(a[0]>b[0]?1:-1):(a[0]<b[0]?1:-1)).forEach(([dKey,appts])=>{
       const dLabel=dKey!=='No Date'?new Date(dKey+'T00:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'}):'No Date';
       html_rows+=`<tr class="am-${mLabel.replace(/\s/g,'_')}" style="background:var(--surface)">
         <td colspan="10" style="padding:5px 14px 5px 28px;border-top:1px solid var(--border)">
@@ -2756,7 +2784,7 @@ async function renderApptTbl(){
           <td style="padding:7px 14px 7px 32px"><b>${a.client_name}</b></td>
           <td style="font-size:11px">${a.phone||'—'}</td>
           <td style="font-size:11px">${a.service||'—'}</td>
-          <td style="font-size:11px">${a.appt_date||'—'}</td>
+          <td style="font-size:11px">${ddmmyyyy(a.appt_date)||'—'}</td>
           <td style="font-size:11px">${a.appt_time||'—'}</td>
           <td style="font-size:11px">${a.staff_name||'—'}</td>
           <td style="font-size:11px">${fmt(a.advance||0)}</td>
@@ -2767,9 +2795,9 @@ async function renderApptTbl(){
               <option value="">Change</option>
               ${['Confirmed','Pending','Completed','Cancelled'].map(s=>`<option value="${s}">${s}</option>`).join('')}
             </select>
-            ${a.phone?`<button onclick="sendWaAppt('${a.phone}','${a.client_name}','${a.service||''}','${a.appt_date||''}','${a.appt_time||''}')" style="background:none;border:none;cursor:pointer;font-size:15px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
+            ${a.phone?`<button onclick="sendWaAppt(${jsq(a.phone)},${jsq(a.client_name)},${jsq(a.service||'')},${jsq(a.appt_date||'')},${jsq(a.appt_time||'')})" style="background:none;border:none;cursor:pointer;font-size:15px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
           <button onclick="editAppt(${a.id})" style="background:var(--teal);color:#fff;border:none;border-radius:4px;padding:3px 7px;cursor:pointer;font-size:10px" title="Edit"><i class="fas fa-edit"></i></button>
-            <button onclick="deleteAppt(${a.id},'${a.client_name}')" style="background:var(--rose);color:#fff;border:none;border-radius:4px;padding:3px 7px;cursor:pointer;font-size:10px" title="Delete"><i class="fas fa-trash"></i></button>
+            <button onclick="deleteAppt(${a.id},${jsq(a.client_name)})" style="background:var(--rose);color:#fff;border:none;border-radius:4px;padding:3px 7px;cursor:pointer;font-size:10px" title="Delete"><i class="fas fa-trash"></i></button>
           </td>
         </tr>`;
       });
@@ -2798,18 +2826,21 @@ async function editAppt(id){
         svc.selectedIndex=i;found=true;break;
       }
     }
-    if(!found){svc.value='';}
+    if(!found&&a.service){svc.add(new Option(a.service,a.service,true,true));}
+    else if(!found){svc.value='';}
   }
-  v('a-date').value=a.appt_date||'';
+  v('a-date').value=String(a.appt_date||'').slice(0,10);
   v('a-time').value=a.appt_time||'';
   // Set staff select
   const staff=v('a-staff');
   if(staff){
     let found=false;
     for(let i=0;i<staff.options.length;i++){
-      if(staff.options[i].text===a.staff_name){staff.selectedIndex=i;found=true;break;}
+      const o=staff.options[i];
+      if((a.staff_id&&String(o.dataset?.id)===String(a.staff_id))||o.text===a.staff_name){staff.selectedIndex=i;found=true;break;}
     }
-    if(!found)staff.value='';
+    if(!found&&a.staff_name){const o=new Option(a.staff_name,a.staff_name,true,true);if(a.staff_id)o.dataset.id=a.staff_id;staff.add(o);}
+    else if(!found)staff.value='';
   }
   v('a-adv').value=a.advance||0;
   const ns=v('a-notes');if(ns)ns.value=a.notes||'';
@@ -2824,16 +2855,20 @@ async function editAppt(id){
   toast('Form loaded — edit and click Update Appointment','var(--teal)');
 }
 
-async function updateAppt(id){
+function updateAppt(id){return withSaveLock('appt',v('appt-save-btn'),()=>_updateAppt(id));}
+async function _updateAppt(id){
   const nm=v('a-name').value.trim();if(!nm){toast('Enter client name','var(--rose)');return;}
+  const st=apptStaff(),date=v('a-date').value||null,time=v('a-time').value||null;
+  if(!await apptClashOk(date,time,st,id))return;
   const r=await apiCall('PATCH',`/appointments/${id}`,{
     client_name:nm,
     phone:v('a-phone').value||null,
     service:v('a-svc').value||null,
-    appt_date:v('a-date').value||null,
-    appt_time:v('a-time').value||null,
-    staff_name:v('a-staff').value||null,
+    appt_date:date,   // YYYY-MM-DD from the date box; the server reads it with that format
+    appt_time:time,
+    staff_name:st.name,staff_id:st.id,
     advance:parseFloat(v('a-adv').value)||0,
+    advance_pay_method:v('a-adv-pay')?.value||'Cash',
     status:v('a-status')?.value||'Confirmed',
     notes:v('a-notes')?.value||null
   });
@@ -3199,66 +3234,27 @@ async function _saveExclusiveMember(){
   const payMethod=v('em-pay')?.value||'Cash';
   const fee=parseFloat(v('em-fee')?.value||1000);
 
-  // Step 1: Create client — if phone exists find them
-  const _bday=(v('em-dob')?.value||'').trim()||null;
-  const _ann=(v('em-ann')?.value||'').trim()||null;
-  const _pstaff=(v('em-pstaff')?.value||'').trim()||null;
-  const _prefs=(v('em-notes')?.value||'').trim()||null;
-  const _gender=(v('em-gender')?.value||'').trim()||null;
-  const _addr=(v('em-addr')?.value||'').trim()||null;
-  let client=await apiCall('POST','/clients',{
-    name:nm,phone:ph,birthday:_bday,anniversary:_ann,
-    preferred_staff:_pstaff,preferences:_prefs,
-    client_type:'Exclusive',gender:_gender,address:_addr
-  });
-  if(!client){
-    // Phone already exists — look up and update
-    client=await apiCall('GET',`/clients/lookup?phone=${encodeURIComponent(ph)}`);
-    if(client){
-      await apiCall('PUT',`/clients/${client.id}`,{
-        name:nm,birthday:_bday,anniversary:_ann,
-        preferred_staff:_pstaff,preferences:_prefs,
-        gender:_gender,address:_addr
-      });
-      toast('Client found — updating details and enrolling membership...','var(--sky)');
-    }
-  }
-  if(!client){toast('Could not save client. Please check the details.','var(--rose)');return;}
-  // Check if already has active membership
-  const existingMem=await apiCall('GET',`/clients/${client.id}/membership`);
-  if(existingMem&&existingMem.length&&existingMem[0].status==='Active'){
-    toast('This client already has an active membership! ID: '+existingMem[0].membership_id,'var(--amber)');
-    renderClients('');return;
-  }
-
-  // Step 2: Enroll membership — starts with 20 gift points only; points
-  // accrue from visits after the join date, not before
+  // One save for the client (found by phone, else created), the membership
+  // and its fee bill: all or nothing. The fee bill is dated today; the
+  // membership start date stays what was chosen here.
   const startDate=(v('em-start')?.value||'').trim()||td();
   const expiryDate=(v('em-expiry')?.value||'').trim()||null;
   const midOverride=(v('em-mid')?.value||'').trim()||null;
-  const mem=await apiCall('POST',`/clients/${client.id}/membership`,{
-    fee_paid:fee,start_date:startDate,expiry_date:expiryDate,membership_id:midOverride
+  const mem=await apiCall('POST','/clients/enrol',{
+    name:nm,phone:ph,
+    birthday:(v('em-dob')?.value||'').trim()||null,
+    anniversary:(v('em-ann')?.value||'').trim()||null,
+    preferred_staff:(v('em-pstaff')?.value||'').trim()||null,
+    preferences:(v('em-notes')?.value||'').trim()||null,
+    gender:(v('em-gender')?.value||'').trim()||null,
+    address:(v('em-addr')?.value||'').trim()||null,
+    fee_paid:fee,start_date:startDate,expiry_date:expiryDate,membership_id:midOverride,pay_method:payMethod
   });
-  if(!mem){
-    const existMems2=await apiCall('GET',`/clients/${client.id}/membership`);
-    if(existMems2&&existMems2.length&&existMems2[0].status==='Active'){
-      toast('<i class="fas fa-crown" style="color:var(--gold)"></i> '+nm+' already has Membership ID: '+existMems2[0].membership_id,'var(--gold)');
-    }
-    // else: apiCall already showed the real server error above — don't overwrite it
+  if(!mem)return;  // apiCall showed the server's message; nothing was saved
+  if(mem.already_active){
+    toast('This client already has an active membership! ID: '+mem.membership_id,'var(--amber)');
     _crmActiveType='Exclusive';renderClients('');return;
   }
-
-  // Step 4: Auto Daily Entry for membership fee
-  await apiCall('POST','/entries',{
-    client_name:nm+' (Membership - '+mem.membership_id+')',
-    phone:ph,
-    entry_date:startDate,
-    visit_type:'Membership',
-    items:[{service_name:'Saundarya Exclusive Membership',price:fee,qty:1,line_total:fee,staff_id:null,staff_name:null}],
-    discount:0,
-    pay_method:payMethod,
-    remarks:'Membership ID: '+mem.membership_id
-  });
 
   toast(`<i class="fas fa-crown" style="color:var(--gold)"></i> ${nm} enrolled as ⭐ Exclusive Member! ID: ${mem.membership_id}`,'var(--gold)');
   // Clear form
@@ -3321,12 +3317,26 @@ async function showCfExclusive(){
     if(suggestion?.membership_id)emMid.value=suggestion.membership_id;
   }
 }
-async function renderClients(s){
+// A value as a JavaScript string inside an onclick="..." attribute: any
+// name works (D'Souza, quotes, &), nothing breaks out of the attribute.
+function jsq(x){return JSON.stringify(String(x??'')).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');}
+
+// Client list in pages of CL_PAGE (same columns, tabs and search).
+const CL_PAGE=200;
+let _clPage=1,_clSearch='',_clReq=0;
+async function renderClients(s,page){
   const tb=v('cl-tbody');if(!tb)return;
+  _clSearch=s||'';_clPage=page||1;
+  const req=++_clReq;
   // Build URL with tab filter
-  let url=`/clients?limit=200${s?'&search='+encodeURIComponent(s):''}`;
-  if(_crmActiveType&&_crmActiveType!=='all') url+=`&client_type=${encodeURIComponent(_crmActiveType)}`;
-  const rows=await apiCall('GET',url);
+  let q=`${s?'&search='+encodeURIComponent(s):''}`;
+  if(_crmActiveType&&_crmActiveType!=='all') q+=`&client_type=${encodeURIComponent(_crmActiveType)}`;
+  const [rows,cnt]=await Promise.all([
+    apiCall('GET',`/clients?limit=${CL_PAGE}&skip=${(_clPage-1)*CL_PAGE}${q}`),
+    apiCall('GET',`/clients/count?x=1${q}`)
+  ]);
+  if(req!==_clReq)return;  // a newer search/page/tab already took over
+  renderClPager(cnt?cnt.total:null);
   if(!rows){tb.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--rose);padding:20px">Failed</td></tr>';return;}
   if(!rows.length){tb.innerHTML=`<tr><td colspan="11" style="text-align:center;color:var(--ink4);padding:20px">No ${_crmActiveType&&_crmActiveType!=='all'?_crmActiveType+' ':''} clients found</td></tr>`;return;}
   const tg={'VIP':'p-bk','Regular':'p-nd','New':'p-lt','Bridal':'p-wa'};
@@ -3336,19 +3346,34 @@ async function renderClients(s){
     <td>${c.visit_count||c.visits||0}</td><td>${fmt(c.total_spent||0)}</td>
     <td>${c.preferred_staff||'—'}</td><td>${c.preferences||'—'}</td>
     <td style="white-space:nowrap">
-      ${c.phone?`<button onclick="sendWaClient(${c.id},'${c.name}')" style="background:none;border:none;cursor:pointer;font-size:15px" title="WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
+      ${c.phone?`<button onclick="sendWaClient(${c.id},${jsq(c.name)})" style="background:none;border:none;cursor:pointer;font-size:15px" title="WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>`:''}
       <div style="position:relative;display:inline-block">
         <button onclick="toggleRowMenu('cr-menu-${c.id}')" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;font-weight:700;color:var(--ink3)">⋮</button>
         <div id="cr-menu-${c.id}" class="row-dropdown-menu" style="display:none;position:absolute;right:0;top:110%;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:99;min-width:150px;overflow:hidden">
           <div onclick="showClientProfile(${c.id});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-eye" style="width:14px;color:var(--sky)"></i> View Profile</div>
           <div onclick="editClient(${c.id});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-edit" style="width:14px;color:var(--teal)"></i> Edit</div>
           ${c.client_type==='Exclusive'?`<div onclick="showMemberProfile(${c.id});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-crown" style="width:14px;color:var(--gold)"></i> Membership</div>`:''}
-          ${(c.client_type==='Regular'||c.client_type==='New')?`<div onclick="giveMembership(${c.id},'${c.name.replace(/'/g,'')}');toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-crown" style="width:14px;color:var(--amber)"></i> Give Membership</div>`:''}
-          <div onclick="deleteClient(${c.id},'${c.name}');toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
+          ${(c.client_type==='Regular'||c.client_type==='New')?`<div onclick="giveMembership(${c.id},${jsq(c.name)});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-crown" style="width:14px;color:var(--amber)"></i> Give Membership</div>`:''}
+          <div onclick="deleteClient(${c.id},${jsq(c.name)});toggleRowMenu('cr-menu-${c.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
         </div>
       </div>
     </td>
   </tr>`).join('');
+}
+// Page buttons under the client list: 1 2 3 … (first, last and the pages
+// around the current one), with Prev / Next.
+function renderClPager(total){
+  const pg=v('cl-pager');if(!pg)return;
+  const pages=total?Math.ceil(total/CL_PAGE):1;
+  if(!total||pages<=1){pg.style.display='none';pg.innerHTML='';return;}
+  const btn=(n,label,on,dis)=>`<button ${dis?'disabled':''} onclick="renderClients(_clSearch,${n})" style="min-width:28px;padding:3px 8px;border-radius:5px;border:1px solid var(--border);cursor:${dis?'default':'pointer'};font-size:11px;background:${on?'var(--sky)':'var(--surface)'};color:${on?'#fff':'var(--ink2)'};opacity:${dis?.5:1}">${label}</button>`;
+  const show=new Set([1,pages,_clPage-1,_clPage,_clPage+1].filter(n=>n>=1&&n<=pages));
+  let html=btn(_clPage-1,'‹ Prev',false,_clPage<=1),last=0;
+  [...show].sort((a,b)=>a-b).forEach(n=>{if(n-last>1)html+='<span style="color:var(--ink4)">…</span>';html+=btn(n,n,n===_clPage,false);last=n;});
+  html+=btn(_clPage+1,'Next ›',false,_clPage>=pages);
+  const from=(_clPage-1)*CL_PAGE+1,to=Math.min(total,_clPage*CL_PAGE);
+  html+=`<span style="margin-left:8px;color:var(--ink3)">${from}–${to} of ${total}</span>`;
+  pg.innerHTML=html;pg.style.display='flex';
 }
 function openWaModal(phone,name,defaultMsg,invoiceUrl,pdfPath,pdfName){
   const modal=v('inv-modal');if(!modal)return;
@@ -3752,7 +3777,7 @@ async function showClientProfile(clientId){
       </div>
     </div>
     <div style="display:flex;gap:6px">
-      ${c.phone?`<button onclick="openWaModal('${c.phone}','${c.name}','Hello ${c.name}! Thank you for visiting Saundarya Beauty Care. - Team Saundarya')" style="background:#128C7E;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px">WA</button>`:''}
+      ${c.phone?`<button onclick="openWaModal(${jsq(c.phone)},${jsq(c.name)},${jsq('Hello '+c.name+'! Thank you for visiting Saundarya Beauty Care. - Team Saundarya')})" style="background:#128C7E;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px">WA</button>`:''}
       ${c.phone?`<a href="tel:${c.phone}" style="background:var(--sky);color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px;text-decoration:none"><i class="fas fa-phone"></i></a>`:''}
       <button onclick="closeInvModal();editClient(${clientId})" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:11px"><i class="fas fa-edit"></i> Edit</button>
     </div>
@@ -3938,7 +3963,7 @@ async function withSaveLock(key,btn,fn){
 function saveDe(){return withSaveLock('de',document.querySelector('[onclick="saveDe()"]'),_saveDe);}
 async function _saveDe(){
   const nm=v('de-n').value.trim();if(!nm){toast('Enter client name','var(--rose)');return;}
-  if(!selectedSvcs.length){toast('Select at least one service','var(--rose)');return;}
+  if(!selectedSvcs.filter(s=>!s.isApptAdv).length){toast('Select at least one service','var(--rose)');return;}
   const tot=selectedSvcs.reduce((a,s)=>a+(s.price||0)*(s.qty||1),0);
   const disc=parseFloat(v('de-disc').value)||0;
   if((v('de-pay').value||'Cash')==='Split'){
@@ -3972,7 +3997,7 @@ async function _saveDe(){
   showInvoiceModal(r);clearDe();renderDailyView();updateDash();
 }
 function clearDe(){
-  selectedSvcs=[];
+  selectedSvcs=[];_apptAdvRemoved=new Set();
   ['de-n','de-ph','de-nv','de-rem','de-disc','de-split-cash','de-split-upi','de-split-card'].forEach(id=>{const el=v(id);if(el)el.value='';});
   const chip=v('de-client-chip');if(chip)chip.remove();
   const spw=v('split-pay-wrap');if(spw)spw.style.display='none';
@@ -3992,7 +4017,13 @@ function renderSelSvcs(){
   if(!selectedSvcs.length){wrap.classList.remove('show');return;}
   wrap.classList.add('show');
   const staffOpts=['<option value="">— Staff —</option>',..._staffCache.map(st=>`<option value="${st.id}">${st.name}</option>`)].join('');
-  tbody.innerHTML=selectedSvcs.map((s,i)=>`<tr class="anim-fade">
+  tbody.innerHTML=selectedSvcs.map((s,i)=>s.isApptAdv?`<tr class="anim-fade">
+    <td style="font-size:11.5px;font-weight:500;color:var(--teal)">Less: appointment advance<br><small style="color:var(--ink3);font-size:9px">Paid ${ddmmyyyy(s.apptInfo?.appt_date)} · AP-ADV-${s.apptId}</small></td>
+    <td style="font-size:11px;color:var(--ink4)">—</td><td style="font-size:11px">1</td>
+    <td style="font-size:11px">${fmt(s.price)}</td>
+    <td style="font-weight:600;color:var(--teal)">${fmt(s.price)}</td>
+    <td><button class="rm-r" title="Don't take this advance off" onclick="removeSelSvc(${i})">×</button></td>
+  </tr>`:`<tr class="anim-fade">
     <td style="font-size:11.5px;font-weight:500">${s.name}${s.splitGroup!==undefined?'<br><small style="color:var(--ink3);font-size:9px">Split</small>':''}</td>
     <td>
       <select style="width:100%;font-size:11px" onchange="selectedSvcs[${i}].staff=this.options[this.selectedIndex].text;selectedSvcs[${i}].staffId=this.value||null">
@@ -6163,7 +6194,7 @@ async function renderSalary(){
 async function updateStaffSels(){
   const rows=await apiCall('GET','/staff');if(!rows)return;
   _staffCache=rows;
-  const opts=['<option value="">Select staff</option>',...rows.map(s=>`<option value="${s.name}">${s.name}</option>`)].join('');
+  const opts=['<option value="">Select staff</option>',...rows.map(s=>`<option value="${s.name}" data-id="${s.id}">${s.name}</option>`)].join('');
   // Appointment staff
   ['a-staff'].forEach(id=>{const el=v(id);if(el){const cur=el.value;el.innerHTML=opts;el.value=cur;}});
   // Daily entry staff
@@ -6486,7 +6517,7 @@ async function updateDash(){
 }
 async function updateDashSchedule(){
   const dl=v('dash-list');if(!dl)return;
-  const today=td();const rows=await apiCall('GET',`/appointments?limit=50`);
+  const today=td();const rows=await apiCall('GET',`/appointments?appt_date=${today}`);
   if(!rows){dl.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:16px;text-align:center">Failed to load</div>';return;}
   const todayRows=rows.filter(a=>a.appt_date===today);
   if(!todayRows.length){dl.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:16px;text-align:center">No appointments today</div>';return;}
@@ -7411,6 +7442,23 @@ function clearDeClientChip(){
   if(chip)chip.remove();
 }
 
+// Unused appointment advances of this phone come off the bill
+// automatically, as a "Less: appointment advance" line staff can remove.
+let _apptAdvRemoved=new Set();
+async function applyApptAdvance(phone){
+  const list=await apiCall('GET',`/appointments/advance-available?phone=${encodeURIComponent(phone)}`);
+  if(v('de-ph')?.value!==phone)return;
+  const before=selectedSvcs.filter(x=>x.isApptAdv).map(x=>x.apptId).join(',');
+  selectedSvcs=selectedSvcs.filter(x=>!x.isApptAdv);
+  (list||[]).filter(a=>!_apptAdvRemoved.has(a.appt_id)).forEach(a=>selectedSvcs.push({
+    name:`Less: appointment advance (Appt: ${a.appt_id})`,price:-a.amount,qty:1,staffId:null,staff:null,
+    isApptAdv:true,apptId:a.appt_id,apptInfo:a}));
+  const now=selectedSvcs.filter(x=>x.isApptAdv);
+  if(now.map(x=>x.apptId).join(',')!==before){
+    if(now.length)toast(`<i class="fas fa-calendar-check"></i> Appointment advance ${fmt(-now.reduce((t,x)=>t+x.price,0))} taken off this bill`,'var(--teal)');
+    renderSelSvcs();deBill();
+  }
+}
 async function detectClientByPhone(phone){
   if(!phone||phone.replace(/[^0-9]/g,'').length<8)return;
   const r=await apiCall('GET',`/clients/lookup?phone=${encodeURIComponent(phone)}`);
@@ -7419,6 +7467,7 @@ async function detectClientByPhone(phone){
   // faster later one and show a stale/wrong client — only apply this result
   // if the field still holds the same number that was actually looked up.
   if(v('de-ph')?.value!==phone)return;
+  applyApptAdvance(phone);
   if(!r){clearDeClientChip();return;} // no match (new client, or number no longer matches anyone)
   // Phone matched a client: the Name box always shows that client's name
   const nameEl=v('de-n');if(nameEl&&r.name)nameEl.value=r.name;
@@ -7673,47 +7722,27 @@ async function convertToExclusive(clientId){
   const expiryDate=v('em-expiry')?.value||'';
   const midOverride=(v('em-mid')?.value||'').trim()||null;
 
-  // Step 1: Update existing client details
-  await apiCall('PUT',`/clients/${clientId}`,{
-    name:nm,phone:ph,
+  // One save: the client's details, the membership (a reactivated ID keeps
+  // its points history) and its fee bill dated today — all or nothing.
+  const mem=await apiCall('POST','/clients/enrol',{
+    client_id:clientId,name:nm,phone:ph,
     birthday:(v('em-dob')?.value||'').trim()||null,
     anniversary:(v('em-ann')?.value||'').trim()||null,
     preferred_staff:(v('em-pstaff')?.value||'').trim()||null,
     preferences:(v('em-notes')?.value||'').trim()||null,
     gender:(v('em-gender')?.value||'').trim()||null,
-    address:(v('em-addr')?.value||'').trim()||null
+    address:(v('em-addr')?.value||'').trim()||null,
+    fee_paid:fee,start_date:startDate,expiry_date:expiryDate||null,membership_id:midOverride,pay_method:payMethod
   });
-
-  // Step 2: Enroll membership — starts with 20 gift points only; points
-  // accrue from visits after the join date, not before. membership_id is
-  // passed through so a reactivated (Discontinued) ID, or any manual edit
-  // of the suggested ID, actually reaches the backend instead of always
-  // getting a fresh auto-generated one.
-  const mem=await apiCall('POST',`/clients/${clientId}/membership`,{
-    fee_paid:fee,start_date:startDate,
-    expiry_date:expiryDate||null,membership_id:midOverride
-  });
-  if(!mem){
-    // Membership may already exist — fetch and show it
-    const existMems=await apiCall('GET',`/clients/${clientId}/membership`);
-    if(existMems&&existMems.length&&existMems[0].status==='Active'){
-      toast('<i class="fas fa-crown" style="color:var(--gold)"></i> '+nm+' already has Membership ID: '+existMems[0].membership_id+' — details updated!','var(--gold)');
-      _crmActiveType='Exclusive';renderClients('');renderDailyView();updateDash();
-      document.querySelectorAll('.crm-tab').forEach(t=>{t.style.color='var(--ink3)';t.style.borderBottomColor='transparent';});
-      const exclTab=document.querySelector('.crm-tab[onclick*="Exclusive"]');
-      if(exclTab){exclTab.style.color='var(--sky)';exclTab.style.borderBottomColor='var(--sky)';}
-    }
-    // else: apiCall already showed the real server error above — don't overwrite it
+  if(!mem)return;  // apiCall showed the server's message; nothing was saved
+  if(mem.already_active){
+    toast('<i class="fas fa-crown" style="color:var(--gold)"></i> '+nm+' already has Membership ID: '+mem.membership_id+' — details updated!','var(--gold)');
+    _crmActiveType='Exclusive';renderClients('');renderDailyView();updateDash();
+    document.querySelectorAll('.crm-tab').forEach(t=>{t.style.color='var(--ink3)';t.style.borderBottomColor='transparent';});
+    const exclTab=document.querySelector('.crm-tab[onclick*="Exclusive"]');
+    if(exclTab){exclTab.style.color='var(--sky)';exclTab.style.borderBottomColor='var(--sky)';}
     return;
   }
-
-  // Step 4: Auto Daily Entry for fee
-  await apiCall('POST','/entries',{
-    client_name:nm+' (Membership - '+mem.membership_id+')',
-    phone:ph,entry_date:startDate,visit_type:'Membership',
-    items:[{service_name:'Saundarya Exclusive Membership',price:fee,qty:1,line_total:fee,staff_id:null,staff_name:null}],
-    discount:0,pay_method:payMethod,remarks:'Membership ID: '+mem.membership_id
-  });
 
   toast(`<i class="fas fa-crown" style="color:var(--gold)"></i> ${nm} is now ⭐ Exclusive Member! ID: ${mem.membership_id} · Starting pts: 20`,'var(--gold)');
 
@@ -7734,12 +7763,37 @@ async function convertToExclusive(clientId){
 }
 
 
-async function renewMembership(clientId){
-  if(!confirm('Renew membership for 12 months?'))return;
-  const r=await apiCall('POST',`/clients/${clientId}/membership/renew`);
+// Renew: asks the renewal fee and how it was paid; the fee is saved as a
+// bill (dated today) together with the renewal — all or nothing.
+function renewMembership(clientId){
+  const modal=v('inv-modal');if(!modal)return;
+  const fs='width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:13px;background:var(--surface)';
+  modal.innerHTML=`<div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
+  <div style="background:var(--surface);border-radius:var(--r12);padding:24px;width:360px;max-width:95vw;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
+    <div style="font-size:15px;font-weight:700;color:var(--ink);margin-bottom:4px"><i class="fas fa-redo" style="color:var(--teal)"></i> Renew membership for 12 months</div>
+    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">The renewal fee is saved as a bill dated today.</div>
+    <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:4px">Renewal fee (₹)</label>
+    <input id="rn-fee" type="number" min="0" value="1000" style="${fs};margin-bottom:10px">
+    <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:4px">Payment method</label>
+    <select id="rn-pay" style="${fs};margin-bottom:16px"><option>Cash</option><option>GPay/UPI</option><option>Card</option></select>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button onclick="closeInvModal()" style="background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:6px;padding:8px 16px;cursor:pointer;font-size:12px">Cancel</button>
+      <button id="rn-save" onclick="submitRenewal(${clientId})" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:8px 20px;cursor:pointer;font-size:12px;font-weight:600"><i class="fas fa-check"></i> Renew</button>
+    </div>
+  </div>`;
+  modal.style.display='flex';
+}
+function submitRenewal(clientId){return withSaveLock('renew',v('rn-save'),()=>_submitRenewal(clientId));}
+async function _submitRenewal(clientId){
+  const fee=parseFloat(v('rn-fee')?.value);
+  if(isNaN(fee)||fee<0){toast('Enter the renewal fee','var(--rose)');return;}
+  const r=await apiCall('POST',`/clients/${clientId}/membership/renew`,{fee_paid:fee,pay_method:v('rn-pay')?.value||'Cash'});
   if(!r)return;
-  toast('<i class="fas fa-check"></i> Membership renewed until '+r.new_expiry,'var(--teal)');
+  closeInvModal();
+  toast('<i class="fas fa-check"></i> Membership renewed until '+r.new_expiry+(r.fee_entry_id?' · fee bill saved':''),'var(--teal)');
   loadMemNotifications();
+  if(typeof renderDailyView==='function')renderDailyView();
+  if(typeof updateDash==='function')updateDash();
 }
 
 function toggleMidEdit(clientId){
@@ -7799,7 +7853,8 @@ async function _loadMemberProfile(clientId){
   // from net_total. That guarantees the two numbers can never drift apart.
   let ptsLogs=[];
   if(mem){
-    ptsLogs=await apiCall('GET',`/clients/${clientId}/membership/points-log`)||[];
+    // every membership the client had, so older invoices keep their points
+    ptsLogs=await apiCall('GET',`/clients/${clientId}/membership/points-log?scope=all`)||[];
   }
   const _ptsByInv={};
   ptsLogs.forEach(l=>{
@@ -7886,10 +7941,10 @@ async function _loadMemberProfile(clientId){
   <!-- ACTIONS -->
   <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:12px">
     <button class="smp-btn" onclick="closeInvModal();editClient(${clientId})"><i class="fas fa-edit" style="color:var(--teal)"></i> Edit</button>
-    <button class="smp-btn" style="border-color:var(--rose);color:var(--rose)" onclick="deleteClient(${clientId},'${client.name.replace(/'/g,'')}')"><i class="fas fa-trash"></i> Delete</button>
+    <button class="smp-btn" style="border-color:var(--rose);color:var(--rose)" onclick="deleteClient(${clientId},${jsq(client.name)})"><i class="fas fa-trash"></i> Delete</button>
     ${client.phone?`<a class="smp-btn" href="tel:${client.phone}" style="background:#25D366;border-color:#25D366;color:#fff"><i class="fab fa-whatsapp"></i> Call</a>`:'<span></span>'}
     <button class="smp-btn" style="background:var(--gold);border-color:var(--gold);color:#fff" onclick="renewMembership(${clientId})"><i class="fas fa-sync"></i> Renew</button>
-    <button class="smp-btn" style="background:var(--teal);border-color:var(--teal);color:#fff" onclick="closeInvModal();fillDailyEntryForClient('${client.name.replace(/'/g,'')}','${client.phone||''}')"><i class="fas fa-receipt"></i> New Bill</button>
+    <button class="smp-btn" style="background:var(--teal);border-color:var(--teal);color:#fff" onclick="closeInvModal();fillDailyEntryForClient(${jsq(client.name)},${jsq(client.phone||'')})"><i class="fas fa-receipt"></i> New Bill</button>
   </div>
 
   <!-- MEMBER DETAILS -->
@@ -8035,11 +8090,40 @@ async function redeemPoints(clientId){
   await _loadMemberProfile(clientId);
 }
 
+// One points-history row (shared by the current and earlier memberships).
+function ptsRowHtml(l){
+  const isRedeem=l.entry_type==='redeem';
+  const sign=isRedeem?'−':'+';
+  const color=isRedeem?'var(--rose)':'var(--emerald)';
+  const bg=isRedeem?'#fff0f0':'#e8f5ee';
+  return `<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(201,168,76,.12);font-size:11px">
+      <div style="width:26px;height:26px;border-radius:50%;background:${bg};display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:${color};flex-shrink:0">${sign}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;color:var(--ink)">${l.notes||l.entry_type}</div>
+        <div style="color:var(--ink3);font-size:10px">${String(l.created_at||'').substring(0,16)}</div>
+      </div>
+      <div style="text-align:right;flex-shrink:0">
+        <div style="font-weight:700;font-size:13px;color:${color}">${sign}${l.points} ⭐</div>
+        <div style="font-size:9px;color:var(--ink3)">balance: ${l.running_balance}</div>
+      </div>
+    </div>`;
+}
+// Points history: the CURRENT membership (matches the card), then any
+// earlier memberships underneath, each under its own heading (read-only).
 async function loadPtsHistory(clientId){
   const box=v(`pts-history-${clientId}`);if(!box)return;
-  const logs=await apiCall('GET',`/clients/${clientId}/membership/points-log`);
+  const [logs,older]=await Promise.all([
+    apiCall('GET',`/clients/${clientId}/membership/points-log`),
+    apiCall('GET',`/clients/${clientId}/membership/points-log/older`)
+  ]);
+  const olderHtml=(older||[]).filter(m=>m.rows&&m.rows.length).map(m=>`
+    <div style="padding:8px 10px;margin-top:6px;background:var(--bg);border-top:1px dashed var(--border);font-size:10px;font-weight:700;color:var(--ink3);text-transform:uppercase;letter-spacing:.04em">
+      Earlier membership ${m.membership_id} — ${m.status}
+      <span style="font-weight:400;text-transform:none;letter-spacing:0">· +${m.earned} earned · −${m.used} used · balance ${m.balance}</span>
+    </div>
+    <div style="opacity:.75">${m.rows.map(ptsRowHtml).join('')}</div>`).join('');
   if(!logs||!logs.length){
-    box.innerHTML='<div style="text-align:center;padding:12px;color:var(--ink4);font-size:11px">No points history yet</div>';
+    box.innerHTML='<div style="text-align:center;padding:12px;color:var(--ink4);font-size:11px">No points history yet</div>'+olderHtml;
     return;
   }
 
@@ -8060,23 +8144,7 @@ async function loadPtsHistory(clientId){
     </div>`;
 
   // Render history rows
-  box.innerHTML=logs.map(l=>{
-    const isRedeem=l.entry_type==='redeem';
-    const sign=isRedeem?'−':'+';
-    const color=isRedeem?'var(--rose)':'var(--emerald)';
-    const bg=isRedeem?'#fff0f0':'#e8f5ee';
-    return `<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(201,168,76,.12);font-size:11px">
-      <div style="width:26px;height:26px;border-radius:50%;background:${bg};display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:${color};flex-shrink:0">${sign}</div>
-      <div style="flex:1;min-width:0">
-        <div style="font-weight:600;color:var(--ink)">${l.notes||l.entry_type}</div>
-        <div style="color:var(--ink3);font-size:10px">${String(l.created_at||'').substring(0,16)}</div>
-      </div>
-      <div style="text-align:right;flex-shrink:0">
-        <div style="font-weight:700;font-size:13px;color:${color}">${sign}${l.points} ⭐</div>
-        <div style="font-size:9px;color:var(--ink3)">balance: ${l.running_balance}</div>
-      </div>
-    </div>`;
-  }).join('');
+  box.innerHTML=logs.map(ptsRowHtml).join('')+olderHtml;
 }
 
 // ═══════════════════════════════════════════

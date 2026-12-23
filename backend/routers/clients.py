@@ -1,7 +1,8 @@
 """Clients CRUD endpoints + Membership Module — all Oracle bind params positional."""
 from typing import List, Optional
 from datetime import date, timedelta
-from fastapi import APIRouter, Depends, HTTPException, Query
+import logging
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query
 import oracledb
 from backend.core.database import get_db
 from backend.core.ist import today_ist, now_ist
@@ -9,6 +10,7 @@ from backend.core.security import get_current_user, require_admin
 from backend.schemas.schemas import ClientCreate, ClientUpdate, ClientOut
 from backend.services.whatsapp_service import send_whatsapp_template
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/clients", tags=["clients"])
 
 
@@ -41,7 +43,9 @@ async def _next_membership_id(cursor) -> str:
     # MAX-based (not COUNT-based) so a deleted membership row can't cause a
     # regenerated ID to collide with an existing one.
     await cursor.execute(
-        "SELECT NVL(MAX(TO_NUMBER(SUBSTR(membership_id,4))),0) FROM memberships WHERE membership_id LIKE 'SBC%'"
+        # Only IDs that are exactly "SBC" + digits count: an odd custom ID
+        # like "SBC12A" would make TO_NUMBER fail and stop every enrolment.
+        "SELECT NVL(MAX(TO_NUMBER(SUBSTR(membership_id,4))),0) FROM memberships WHERE REGEXP_LIKE(membership_id,'^SBC[0-9]+$')"
     )
     row = await cursor.fetchone()
     nxt = (row[0] if row else 0) + 1
@@ -107,6 +111,44 @@ async def list_clients(
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
     return [dict(zip(cols, r)) for r in rows]
+
+
+@router.get("/count")
+async def count_clients(
+    search: Optional[str] = Query(None),
+    tag: Optional[str] = Query(None),
+    client_type: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """How many clients the list would show with these filters (for its pages)."""
+    cursor = db.cursor()
+    sql = "SELECT COUNT(*) FROM clients WHERE 1=1"
+    params = []
+    if search:
+        sql += f" AND (UPPER(name) LIKE :{len(params)+1} OR phone LIKE :{len(params)+2})"
+        params += [f"%{search.upper()}%", f"%{search}%"]
+    if tag:
+        sql += f" AND tag = :{len(params)+1}"; params.append(tag)
+    if client_type:
+        sql += f" AND NVL(client_type,'New') = :{len(params)+1}"; params.append(client_type)
+    await cursor.execute(sql, params)
+    return {"total": int((await cursor.fetchone())[0])}
+
+
+async def _phone_owner(cursor, phone, exclude_id=None):
+    """Id of another client with this phone (last 10 digits), else None."""
+    if not phone:
+        return None
+    await cursor.execute(
+        """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
+                                         SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)
+             AND (:2 IS NULL OR id <> :3)
+           FETCH FIRST 1 ROW ONLY""",
+        [phone, exclude_id, exclude_id]
+    )
+    row = await cursor.fetchone()
+    return row[0] if row else None
 
 
 # ── lookup by phone ───────────────────────────────────────────────────────────
@@ -328,39 +370,88 @@ async def get_nfc_card(
     return dict(zip(cols, row))
 
 
-@router.get("/{client_id}/membership/points-log")
-async def get_points_log(
-    client_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: oracledb.AsyncConnection = Depends(get_db),
-):
-    cursor = db.cursor()
+async def _points_rows(cursor, where_sql, params):
     await cursor.execute(
-        """SELECT l.entry_type, l.points, l.notes, l.reference_inv,
-                  TO_CHAR(l.created_at,'YYYY-MM-DD HH24:MI') as created_at
-           FROM beauty_points_log l
-           WHERE l.membership_id IN (
-               SELECT id FROM memberships WHERE client_id=:1
-           )
-           ORDER BY l.created_at ASC""",
-        [client_id]
+        f"""SELECT l.entry_type, l.points, l.notes, l.reference_inv,
+                  TO_CHAR(l.created_at,'YYYY-MM-DD HH24:MI') as created_at,
+                  m.membership_id
+           FROM beauty_points_log l JOIN memberships m ON m.id = l.membership_id
+           WHERE {where_sql}
+           ORDER BY l.created_at ASC, l.id ASC""",
+        params
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
-    # Calculate running balance for each row
+    # Running balance for each row, then newest first
     balance = 0
     result = []
     for row in rows:
         d = dict(zip(cols, row))
-        if d['entry_type'] == 'redeem':
-            balance -= int(d['points'] or 0)
-        else:
-            balance += int(d['points'] or 0)
+        balance += -int(d['points'] or 0) if d['entry_type'] == 'redeem' else int(d['points'] or 0)
         d['running_balance'] = balance
         result.append(d)
-    # Return newest first
     result.reverse()
     return result
+
+
+async def _current_membership_id(cursor, client_id):
+    """The membership the card shows: the Active one, else the newest."""
+    await cursor.execute(
+        """SELECT id FROM memberships WHERE client_id=:1
+           ORDER BY CASE WHEN status='Active' THEN 0 ELSE 1 END, created_at DESC, id DESC
+           FETCH FIRST 1 ROW ONLY""",
+        [client_id]
+    )
+    row = await cursor.fetchone()
+    return row[0] if row else None
+
+
+@router.get("/{client_id}/membership/points-log")
+async def get_points_log(
+    client_id: int,
+    scope: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Points history of the CURRENT membership (the one the card shows), so
+    its balance always matches the card. scope=all: every membership the
+    client ever had in one list (as before; the service history uses it to
+    show each invoice's points)."""
+    cursor = db.cursor()
+    if scope == "all":
+        return await _points_rows(cursor, "m.client_id = :1", [client_id])
+    mem_db_id = await _current_membership_id(cursor, client_id)
+    if mem_db_id is None:
+        return []
+    return await _points_rows(cursor, "l.membership_id = :1", [mem_db_id])
+
+
+@router.get("/{client_id}/membership/points-log/older")
+async def get_older_points_log(
+    client_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Earlier memberships of this client (not the current one), each with
+    its own history and totals — shown under the current one, read-only."""
+    cursor = db.cursor()
+    cur_id = await _current_membership_id(cursor, client_id)
+    await cursor.execute(
+        """SELECT id, membership_id, status, TO_CHAR(start_date,'YYYY-MM-DD'), TO_CHAR(expiry_date,'YYYY-MM-DD')
+           FROM memberships WHERE client_id=:1 AND id <> NVL(:2,-1) ORDER BY created_at DESC, id DESC""",
+        [client_id, cur_id]
+    )
+    out = []
+    for mid, membership_id, status, start, expiry in await cursor.fetchall():
+        rows = await _points_rows(cursor, "l.membership_id = :1", [mid])
+        out.append({
+            "membership_id": membership_id, "status": status, "start_date": start, "expiry_date": expiry,
+            "earned": sum(int(r['points'] or 0) for r in rows if r['entry_type'] != 'redeem'),
+            "used": sum(int(r['points'] or 0) for r in rows if r['entry_type'] == 'redeem'),
+            "balance": rows[0]['running_balance'] if rows else 0,
+            "rows": rows,
+        })
+    return out
 
 
 @router.get("/membership/expiry-notifications")
@@ -541,6 +632,8 @@ async def update_client(
         updates.append(col_expr.replace("?", f":{len(params)+1}"))
         params.append(val)
 
+    if data.phone and await _phone_owner(cursor, data.phone, client_id):
+        raise HTTPException(status_code=400, detail="This phone already belongs to another client")
     if data.name is not None:          add("name=?", data.name)
     if data.phone is not None:         add("phone=?", data.phone)
     if data.email is not None:         add("email=?", data.email)
@@ -585,102 +678,69 @@ async def delete_client(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """ONE transaction: either everything below happens or nothing does.
+    Exclusive clients are never actually deleted — "Delete" instead
+    downgrades them to Regular and discontinues their membership, keeping
+    the client record, history and their membership_id intact (so it stays
+    reusable via the reactivation flow, but is not lost). Any other client:
+    their bills are kept (unlinked), then their points history, cards,
+    memberships and the client record are removed."""
     cursor = db.cursor()
     try:
-        # Exclusive clients are never actually deleted — "Delete" instead
-        # downgrades them to Regular and discontinues their membership,
-        # keeping the client record, history and their membership_id intact
-        # (so it stays reusable via the reactivation flow, but is not lost).
-        await cursor.execute("SELECT client_type FROM clients WHERE id=:1", [client_id])
+        await cursor.execute("SELECT client_type FROM clients WHERE id=:1 FOR UPDATE", [client_id])
         row = await cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Client not found")
         if row[0] == 'Exclusive':
             await cursor.execute(
-                "UPDATE memberships SET status='Discontinued', updated_at=SYSTIMESTAMP "
+                "UPDATE /*+ DISABLE_PARALLEL_DML */ memberships SET status='Discontinued', updated_at=SYSTIMESTAMP "
                 "WHERE client_id=:1 AND status='Active'",
                 [client_id]
             )
             await cursor.execute(
-                "UPDATE clients SET client_type='Regular' WHERE id=:1",
+                "UPDATE /*+ DISABLE_PARALLEL_DML */ clients SET client_type='Regular' WHERE id=:1",
                 [client_id]
             )
             await db.commit()
             return {"deleted": client_id, "downgraded": True}
 
-        # Step 1: Nullify foreign keys in entries/appointments
-        for sql in [
-            "UPDATE daily_entries SET client_id=NULL WHERE client_id=:1",
-            "UPDATE appointments SET client_id=NULL WHERE client_id=:1",
-        ]:
-            try:
-                await cursor.execute(sql, [client_id])
-                await db.commit()
-            except Exception:
-                try: await db.rollback()
-                except Exception: pass
-
-        # Step 2: Get membership IDs before deleting
+        # Bills and the WhatsApp log stay (history), no longer linked to this
+        # client; both point at clients, so the delete would fail otherwise.
+        # (appointments have no client_id column, so nothing to unlink there.)
         await cursor.execute(
-            "SELECT id FROM memberships WHERE client_id=:1",
-            [client_id]
-        )
-        mem_rows = await cursor.fetchall()
-        mem_ids = [r[0] for r in mem_rows]
-
-        # Step 3: Delete beauty_points_log and nfc_cards (FK to memberships)
-        for mid in mem_ids:
-            try:
-                await cursor.execute(
-                    "DELETE FROM beauty_points_log WHERE membership_id=:1", [mid]
-                )
-                await db.commit()
-            except Exception:
-                try: await db.rollback()
-                except Exception: pass
-            try:
-                await cursor.execute(
-                    "DELETE FROM nfc_cards WHERE membership_id=:1", [mid]
-                )
-                await db.commit()
-            except Exception:
-                try: await db.rollback()
-                except Exception: pass
-
-        # Step 4: Now safe to delete memberships
-        try:
-            await cursor.execute(
-                "DELETE FROM memberships WHERE client_id=:1", [client_id]
-            )
-            await db.commit()
-        except Exception:
-            try: await db.rollback()
-            except Exception: pass
-
-        # Step 5: Delete the client
-        await cursor.execute("DELETE FROM clients WHERE id=:1", [client_id])
+            "UPDATE /*+ DISABLE_PARALLEL_DML */ daily_entries SET client_id=NULL WHERE client_id=:1", [client_id])
+        await cursor.execute(
+            "UPDATE /*+ DISABLE_PARALLEL_DML */ wa_log SET client_id=NULL WHERE client_id=:1", [client_id])
+        await cursor.execute(
+            "DELETE /*+ DISABLE_PARALLEL_DML */ FROM beauty_points_log WHERE membership_id IN "
+            "(SELECT id FROM memberships WHERE client_id=:1)", [client_id])
+        await cursor.execute(
+            "DELETE /*+ DISABLE_PARALLEL_DML */ FROM nfc_cards WHERE membership_id IN "
+            "(SELECT id FROM memberships WHERE client_id=:1)", [client_id])
+        await cursor.execute(
+            "DELETE /*+ DISABLE_PARALLEL_DML */ FROM memberships WHERE client_id=:1", [client_id])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM clients WHERE id=:1", [client_id])
         await db.commit()
         return {"deleted": client_id}
     except HTTPException:
+        try: await db.rollback()
+        except Exception: pass
         raise
     except Exception as e:
         try: await db.rollback()
         except Exception: pass
-        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+        logger.error(f"Delete of client {client_id} failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not delete the client. Nothing was changed. Please try again.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # MEMBERSHIP ROUTES
 # ══════════════════════════════════════════════════════════════════════════════
 
-@router.post("/{client_id}/membership")
-async def create_membership(
-    client_id: int,
-    data: dict,
-    current_user: dict = Depends(get_current_user),
-    db: oracledb.AsyncConnection = Depends(get_db),
-):
-    cursor = db.cursor()
+async def _create_membership_tx(cursor, client_id: int, data: dict) -> dict:
+    """Start (or restart) a client's membership on the caller's transaction,
+    without committing: the membership row, the 20 gift points and the
+    client becoming Exclusive. Same rules as before."""
     await cursor.execute(
         "SELECT id FROM memberships WHERE client_id=:1 AND status='Active'",
         [client_id]
@@ -688,11 +748,11 @@ async def create_membership(
     if await cursor.fetchone():
         raise HTTPException(status_code=400, detail="Client already has active membership")
 
+    from datetime import datetime as _dt
     start = today_ist()
     # Use provided start_date if given
     if data.get('start_date'):
         try:
-            from datetime import datetime as _dt
             start = _dt.strptime(data['start_date'], '%Y-%m-%d').date()
         except Exception:
             pass
@@ -700,7 +760,6 @@ async def create_membership(
     expiry = start + timedelta(days=365)
     if data.get('expiry_date'):
         try:
-            from datetime import datetime as _dt
             expiry = _dt.strptime(data['expiry_date'], '%Y-%m-%d').date()
         except Exception:
             pass
@@ -708,7 +767,6 @@ async def create_membership(
     # Starting points = 20 joining gift only. Points only accrue from
     # visits AFTER the join date (handled automatically in entries.py
     # whenever a new daily entry is created for an Active member).
-    past_pts = 0
     starting_pts = 20
 
     # Membership IDs can collide if a prior row was deleted; retry a couple
@@ -721,12 +779,13 @@ async def create_membership(
     new_mem_db_id = None
     reused_existing_row = False
     last_err = None
+    mem_id = None
 
-    # A specific ID that already belongs to a Discontinued (not Active)
-    # membership is free to reuse — same idea as the NFC card fix: reuse
-    # that exact row (reassigning it, even to a different client) instead
-    # of inserting a second row with the same ID, which the unique
-    # constraint on membership_id would reject regardless of status.
+    # A specific ID that already belongs to a Discontinued / Expired (not
+    # Active) membership is free to reuse — reuse that exact row instead of
+    # inserting a second row with the same ID, which the unique constraint
+    # on membership_id would reject regardless of status. Its points history
+    # is kept and the balance continues from it.
     if custom_mem_id:
         await cursor.execute(
             "SELECT id, status FROM memberships WHERE membership_id=:1",
@@ -736,34 +795,16 @@ async def create_membership(
         if existing_row:
             if existing_row[1] == 'Active':
                 raise HTTPException(status_code=400, detail=f"Membership ID '{custom_mem_id}' is already in use")
-            # This path skips the INSERT loop below (which is where mem_id
-            # normally gets set) — set it here too so the response at the
-            # end of this function doesn't reference an undefined name.
             mem_id = custom_mem_id
-            # Past points history is kept, never deleted — it stays fully
-            # redeemable and the balance just continues from wherever it
-            # was before discontinuation, instead of resetting to a fresh
-            # gift. beauty_points/lifetime_points get resynced from the
-            # (untouched) log here so they're accurate even if they'd
-            # drifted, matching the same sync _credit_beauty_points() does.
             await cursor.execute(
-                """SELECT NVL(SUM(CASE WHEN entry_type='redeem' THEN -points ELSE points END),0),
-                          NVL(SUM(CASE WHEN entry_type!='redeem' THEN points ELSE 0 END),0)
-                   FROM beauty_points_log WHERE membership_id=:1""",
-                [existing_row[0]]
-            )
-            pts_row = await cursor.fetchone()
-            resumed_balance = max(0, int(pts_row[0] or 0))
-            resumed_lifetime = int(pts_row[1] or 0)
-            await cursor.execute(
-                """UPDATE memberships
+                """UPDATE /*+ DISABLE_PARALLEL_DML */ memberships
                    SET client_id=:1, status='Active', fee_paid=:2,
                        start_date=TO_DATE(:3,'YYYY-MM-DD'), expiry_date=TO_DATE(:4,'YYYY-MM-DD'),
-                       beauty_points=:5, lifetime_points=:6, notes=:7, grace_days=0, updated_at=SYSTIMESTAMP
-                   WHERE id=:8""",
+                       notes=:5, grace_days=0, updated_at=SYSTIMESTAMP
+                   WHERE id=:6""",
                 [client_id, data.get('fee_paid', 1000),
                  start.strftime('%Y-%m-%d'), expiry.strftime('%Y-%m-%d'),
-                 resumed_balance, resumed_lifetime, data.get('notes', ''), existing_row[0]]
+                 data.get('notes', ''), existing_row[0]]
             )
             new_mem_db_id = existing_row[0]
             reused_existing_row = True
@@ -773,7 +814,7 @@ async def create_membership(
             mem_id = custom_mem_id or await _next_membership_id(cursor)
             try:
                 await cursor.execute(
-                    """INSERT INTO memberships
+                    """INSERT /*+ DISABLE_PARALLEL_DML */ INTO memberships
                            (client_id, membership_id, status, fee_paid, start_date, expiry_date,
                             beauty_points, lifetime_points, notes)
                        VALUES (:1,:2,'Active',:3,TO_DATE(:4,'YYYY-MM-DD'),TO_DATE(:5,'YYYY-MM-DD'),:6,:7,:8)
@@ -790,42 +831,193 @@ async def create_membership(
             except oracledb.IntegrityError as e:
                 last_err = e
                 continue
-            except Exception as e:
-                raise HTTPException(status_code=500, detail=f"Failed to create membership: {str(e)}")
         if new_mem_db_id is None:
             if custom_mem_id:
                 raise HTTPException(status_code=400, detail=f"Membership ID '{custom_mem_id}' is already in use")
             raise HTTPException(status_code=500, detail=f"Failed to create membership after retries: {str(last_err)}")
-    await db.commit()
     # Log the 20 gift points — labelled differently for a reactivation so
     # the points history makes clear this row picked back up rather than
     # being a first-time signup.
     await cursor.execute(
-        """INSERT INTO beauty_points_log
+        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO beauty_points_log
                (membership_id, entry_type, points, reference_inv, notes)
            VALUES (:1,'add',20,'GIFT',:2)""",
         [new_mem_db_id, 'Reactivation gift — 20 points' if reused_existing_row else 'Welcome gift — 20 joining points']
     )
-    # Log past service points if any
-    if past_pts > 0:
-        await cursor.execute(
-            """INSERT INTO beauty_points_log
-                   (membership_id, entry_type, points, reference_inv, notes)
-               VALUES (:1,'add',:2,'PAST','Points from past services before joining')""",
-            [new_mem_db_id, past_pts]
-        )
-    # Sync DB with correct starting balance
+    # Balance = the points history (a restart keeps the balance it had, plus
+    # the gift; it used to be overwritten with 20).
     await cursor.execute(
-        "UPDATE memberships SET beauty_points=:1, lifetime_points=:2 WHERE id=:3",
-        [starting_pts, starting_pts, new_mem_db_id]
+        """SELECT NVL(SUM(CASE WHEN entry_type='redeem' THEN -points ELSE points END),0),
+                  NVL(SUM(CASE WHEN entry_type!='redeem' THEN points ELSE 0 END),0)
+           FROM beauty_points_log WHERE membership_id=:1""",
+        [new_mem_db_id]
     )
-    await db.commit()
+    bal, earned = await cursor.fetchone()
     await cursor.execute(
-        "UPDATE clients SET client_type='Exclusive' WHERE id=:1",
+        "UPDATE /*+ DISABLE_PARALLEL_DML */ memberships SET beauty_points=:1, lifetime_points=:2 WHERE id=:3",
+        [max(0, int(bal or 0)), int(earned or 0), new_mem_db_id]
+    )
+    await cursor.execute(
+        "UPDATE /*+ DISABLE_PARALLEL_DML */ clients SET client_type='Exclusive' WHERE id=:1",
         [client_id]
     )
-    await db.commit()
-    return {"membership_id": mem_id, "start_date": str(start), "expiry_date": str(expiry), "status": "Active"}
+    return {"membership_id": mem_id, "membership_db_id": new_mem_db_id,
+            "start_date": str(start), "expiry_date": str(expiry), "status": "Active"}
+
+
+async def _membership_fee_bill(cursor, name, phone, membership_id, fee, pay_method, user_id, renewal=False):
+    """The membership fee bill, saved on the caller's transaction: dated
+    today (India date), same bill as the enrolment form always made (counts
+    as a visit, no points). Returns (entry_id, client_id, net, pts)."""
+    from backend.routers.entries import create_entry_tx
+    from backend.schemas.schemas import DailyEntryCreate
+    entry = DailyEntryCreate(
+        client_name=f"{name} (Membership - {membership_id})"[:100],
+        phone=phone, entry_date=today_ist(), visit_type='Membership',
+        items=[{"service_name": 'Saundarya Exclusive Membership', "price": float(fee or 0), "qty": 1}],
+        discount=0, pay_method=pay_method or 'Cash',
+        remarks=(f"Membership renewal: {membership_id}" if renewal else f"Membership ID: {membership_id}"),
+    )
+    return await create_entry_tx(cursor, entry, user_id)
+
+
+def _send_fee_bill_whatsapp(background_tasks, phone, name, membership_id, fee, entry_id, client_id):
+    """Same WhatsApp the fee bill sent when the screen saved it through
+    /entries; after the commit, best-effort."""
+    if not phone:
+        return
+    from backend.routers.entries import _send_entry_whatsapp
+    background_tasks.add_task(
+        _send_entry_whatsapp, phone, f"{name} (Membership - {membership_id})"[:100],
+        'Saundarya Exclusive Membership', float(fee or 0), today_ist(), client_id, entry_id, 0,
+    )
+
+
+@router.post("/{client_id}/membership")
+async def create_membership(
+    client_id: int,
+    data: dict,
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    cursor = db.cursor()
+    try:
+        result = await _create_membership_tx(cursor, client_id, data)
+        await db.commit()
+    except HTTPException:
+        try: await db.rollback()
+        except Exception: pass
+        raise
+    except Exception as e:
+        try: await db.rollback()
+        except Exception: pass
+        logger.error(f"Membership for client {client_id} failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the membership. Nothing was saved. Please try again.")
+    result.pop("membership_db_id", None)
+    return result
+
+
+_CLIENT_FIELDS = ("name", "phone", "birthday", "anniversary", "preferred_staff", "preferences", "gender", "address")
+
+
+@router.post("/enrol")
+async def enrol_member(
+    background_tasks: BackgroundTasks,
+    data: dict = Body(...),
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Exclusive enrolment in ONE transaction: the client (found by id or
+    phone, else created; details updated), the membership and its fee bill.
+    If any part fails nothing is saved. The fee bill is dated today (India
+    date); the membership start date stays what staff chose.
+    A client who already has an active membership gets their details
+    updated and {"already_active": true, "membership_id": ...} back."""
+    name = (data.get("name") or "").strip()
+    phone = (data.get("phone") or "").strip() or None
+    if not name:
+        raise HTTPException(400, "Enter client name")
+    cursor = db.cursor()
+    try:
+        client_id = data.get("client_id")
+        found_by_phone = False
+        if client_id:
+            await cursor.execute("SELECT id FROM clients WHERE id=:1 FOR UPDATE", [int(client_id)])
+            if not await cursor.fetchone():
+                raise HTTPException(404, "Client not found")
+            client_id = int(client_id)
+        elif phone:
+            client_id = await _phone_owner(cursor, phone)
+            found_by_phone = bool(client_id)
+        if phone and client_id and await _phone_owner(cursor, phone, client_id):
+            raise HTTPException(400, "This phone already belongs to another client")
+
+        if client_id:
+            # Same details the screen used to send with PUT /clients/{id}
+            # (empty fields are left as they are).
+            sets, vals = [], []
+            for k in _CLIENT_FIELDS:
+                v2 = data.get(k)
+                # found by this phone: keep the phone as saved (as before)
+                if v2 in (None, "") or (k == "phone" and found_by_phone):
+                    continue
+                if k in ("birthday", "anniversary"):
+                    sets.append(f"{k}=TO_DATE(:{len(vals)+1},'YYYY-MM-DD')")
+                else:
+                    sets.append(f"{k}=:{len(vals)+1}")
+                vals.append(v2)
+            if sets:
+                vals.append(client_id)
+                await cursor.execute(
+                    f"UPDATE /*+ DISABLE_PARALLEL_DML */ clients SET {', '.join(sets)}, updated_at=SYSTIMESTAMP WHERE id=:{len(vals)}",
+                    vals)
+        else:
+            bday = data.get("birthday") or None
+            ann = data.get("anniversary") or None
+            await cursor.execute(
+                """INSERT /*+ DISABLE_PARALLEL_DML */ INTO clients (name, phone, birthday, skin_type, hair_type,
+                                        tag, preferences, source, client_type,
+                                        anniversary, preferred_staff, gender, address)
+                   VALUES (:1,:2,
+                           CASE WHEN :3 IS NOT NULL THEN TO_DATE(:4,'YYYY-MM-DD') ELSE NULL END,
+                           'Normal','Normal','Regular',:5,'Manual','Exclusive',
+                           CASE WHEN :6 IS NOT NULL THEN TO_DATE(:7,'YYYY-MM-DD') ELSE NULL END,
+                           :8,:9,:10)
+                   RETURNING id INTO :11""",
+                [name, phone, bday, bday, data.get("preferences") or None, ann, ann,
+                 data.get("preferred_staff") or None, data.get("gender") or None, data.get("address") or None,
+                 cursor.var(oracledb.NUMBER)]
+            )
+            v_ = cursor.bindvars[-1].getvalue()
+            client_id = int(v_[0] if isinstance(v_, list) else v_)
+
+        await cursor.execute(
+            "SELECT membership_id FROM memberships WHERE client_id=:1 AND status='Active'", [client_id])
+        active = await cursor.fetchone()
+        if active:
+            await db.commit()   # the details update only
+            return {"already_active": True, "membership_id": active[0], "client_id": client_id}
+
+        fee = float(data.get("fee_paid") if data.get("fee_paid") not in (None, "") else 1000)
+        mem = await _create_membership_tx(cursor, client_id, {
+            "fee_paid": fee, "start_date": data.get("start_date"), "expiry_date": data.get("expiry_date"),
+            "membership_id": data.get("membership_id"), "notes": data.get("notes", ""),
+        })
+        entry_id, bill_client_id, _net, _pts = await _membership_fee_bill(
+            cursor, name, phone, mem["membership_id"], fee, data.get("pay_method") or "Cash", int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        try: await db.rollback()
+        except Exception: pass
+        raise
+    except Exception as e:
+        try: await db.rollback()
+        except Exception: pass
+        logger.error(f"Enrolment failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not enrol the member. Nothing was saved. Please try again.")
+    _send_fee_bill_whatsapp(background_tasks, phone, name, mem["membership_id"], fee, entry_id, bill_client_id)
+    mem.pop("membership_db_id", None)
+    return {**mem, "client_id": client_id, "fee_entry_id": entry_id}
 
 
 @router.get("/{client_id}/membership")
@@ -872,28 +1064,58 @@ async def get_membership(
 @router.post("/{client_id}/membership/renew")
 async def renew_membership(
     client_id: int,
+    background_tasks: BackgroundTasks,
+    data: dict = Body(default={}),
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Renew for 12 months from today (as before) and, in the SAME
+    transaction, save the renewal fee as a bill (same bill as the enrolment
+    fee: dated today, counts as a visit, no points) with the amount and
+    payment method the screen asked for. No amount (or 0) -> no bill."""
+    try:
+        fee = float(data.get("fee_paid") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Enter a valid renewal amount")
+    if fee < 0:
+        raise HTTPException(400, "Enter a valid renewal amount")
     cursor = db.cursor()
-    await cursor.execute(
-        "SELECT id FROM memberships WHERE client_id=:1 AND status='Active'",
-        [client_id]
-    )
-    row = await cursor.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="No active membership found")
-    mem_db_id = row[0]
-    new_expiry = (today_ist() + timedelta(days=365)).strftime('%Y-%m-%d')
-    await cursor.execute(
-        """UPDATE memberships
-           SET expiry_date=TO_DATE(:1,'YYYY-MM-DD'),
-               start_date=TO_DATE(:2,'YYYY-MM-DD')
-           WHERE id=:3""",
-        [new_expiry, today_ist().strftime('%Y-%m-%d'), mem_db_id]
-    )
-    await db.commit()
-    return {"renewed": True, "new_expiry": new_expiry}
+    entry_id = bill_client_id = None
+    try:
+        await cursor.execute(
+            """SELECT m.id, m.membership_id, c.name, c.phone FROM memberships m JOIN clients c ON c.id=m.client_id
+               WHERE m.client_id=:1 AND m.status='Active' FOR UPDATE OF m.id""",
+            [client_id]
+        )
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="No active membership found")
+        mem_db_id, membership_id, name, phone = row
+        new_expiry = (today_ist() + timedelta(days=365)).strftime('%Y-%m-%d')
+        await cursor.execute(
+            """UPDATE /*+ DISABLE_PARALLEL_DML */ memberships
+               SET expiry_date=TO_DATE(:1,'YYYY-MM-DD'),
+                   start_date=TO_DATE(:2,'YYYY-MM-DD')
+               WHERE id=:3""",
+            [new_expiry, today_ist().strftime('%Y-%m-%d'), mem_db_id]
+        )
+        if fee > 0:
+            entry_id, bill_client_id, _n, _p = await _membership_fee_bill(
+                cursor, name, phone, membership_id, fee, data.get("pay_method") or "Cash",
+                int(current_user["id"]), renewal=True)
+        await db.commit()
+    except HTTPException:
+        try: await db.rollback()
+        except Exception: pass
+        raise
+    except Exception as e:
+        try: await db.rollback()
+        except Exception: pass
+        logger.error(f"Renewal for client {client_id} failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not renew the membership. Nothing was saved. Please try again.")
+    if entry_id:
+        _send_fee_bill_whatsapp(background_tasks, phone, name, membership_id, fee, entry_id, bill_client_id)
+    return {"renewed": True, "new_expiry": new_expiry, "fee_entry_id": entry_id}
 
 
 @router.put("/{client_id}/membership")
@@ -969,7 +1191,14 @@ async def update_points(
         raise HTTPException(status_code=404, detail="No active membership")
     mem_id = row[0]
     action = data.get('action', 'add')
-    points = int(data.get('points', 0))
+    try:
+        points = int(data.get('points', 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Enter a whole number of points")
+    # Add / redeem must be a real amount; 'set' (make the balance equal to
+    # this) may be 0 but never minus.
+    if (action in ('add', 'redeem') and points <= 0) or points < 0:
+        raise HTTPException(status_code=400, detail="Points must be more than 0")
 
     # Read TRUE current balance from log (not stale DB column)
     await cursor.execute(

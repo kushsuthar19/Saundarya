@@ -40,11 +40,12 @@ bcrypt-hashed in `SYSTEM_CONFIG` and takes priority over `.env`.
 
 ## Before any deploy: tests that must pass
 
-### Part 3B bridal database tests (still pending)
+### Part 3B bridal database tests
 
 Part 3B ("Part 3B: bridal") was committed **without** its database tests,
-because the test database couldn't be reached at the time. They **must
-run and pass** in the final full test before anything from
+because the test database couldn't be reached at the time. They were run
+on 2026-12-23 on the test schema (with the Part 3C code) and passed. They
+**must run and pass again** in the final full test before anything from
 `fix/report-fixes` is deployed. If they don't pass, don't deploy.
 
 - Scripts and how to run them: `tests/db_part3b/README.md`
@@ -64,6 +65,14 @@ run and pass** in the final full test before anything from
 - Also run the bridal auto-complete job once on the test schema. Check that
   it marks only Active bookings whose wedding date is before today (India
   date) as Completed.
+
+### Part 3C clients, membership and appointment tests
+
+Same rules (test schema only, outside salon hours). Scripts and how to run
+them: `tests/db_part3c/README.md`.
+
+- `part3c_test.py after` must print `RESULT: ALL PASS` (exit code 0).
+- `ui3c_browser.py after` must print `RESULT: ALL PASS`.
 
 ## After deploy, check the log
 

@@ -4,7 +4,8 @@ Pydantic v2 schemas for request validation and response serialization.
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional, List, Literal
-from pydantic import BaseModel, Field, field_validator, EmailStr, ConfigDict
+from pydantic_core import PydanticCustomError
+from pydantic import BaseModel, Field, field_validator, model_validator, EmailStr, ConfigDict
 import re
 
 
@@ -185,7 +186,10 @@ class AppointmentCreate(BaseModel):
     appt_time: Optional[str] = None
     staff_id: Optional[int] = None
     staff_name: Optional[str] = None
-    advance: float = 0
+    advance: float = Field(0, ge=0)
+    # How the advance was paid (Cash / GPay/UPI / Card / Split|Cash:..|UPI:..|Card:..),
+    # for its AP-ADV bill. Not stored on the appointment itself.
+    advance_pay_method: Optional[str] = Field(None, max_length=100)
     status: str = "Confirmed"
     notes: Optional[str] = Field(None, max_length=500)
 
@@ -228,7 +232,7 @@ class AppointmentOut(BaseModel):
 # ── Entry Items ───────────────────────────────────────────
 class EntryItem(BaseModel):
     service_name: str = Field(..., min_length=1, max_length=200)
-    price: float = Field(0, ge=0)
+    price: float = 0
     qty: int = Field(1, ge=1)
     staff_id: Optional[int] = None
     staff_name: Optional[str] = None
@@ -241,6 +245,17 @@ class EntryItem(BaseModel):
     @classmethod
     def coerce_staff(cls, v):
         return None if v == "" else v
+
+    @model_validator(mode="after")
+    def price_not_negative(self):
+        # Only the "Less: appointment advance (Appt: <id>)" line may be minus
+        # (the server checks its amount against that appointment's advance).
+        if self.price < 0 and not (self.service_name.startswith("Less: appointment advance (Appt: ")
+                                   and self.staff_id is None and self.qty == 1):
+            # PydanticCustomError, not ValueError: the app's 422 handler
+            # can't put a ValueError object into its JSON reply (it became a 500)
+            raise PydanticCustomError("price_negative", "price must be 0 or more")
+        return self
 
 
 # ── Daily Entry ───────────────────────────────────────────

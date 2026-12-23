@@ -335,7 +335,9 @@ def _daily_story(entry, items):
         rows.append([
             Paragraph(str(i), S("sr", alignment=TA_CENTER)),
             Paragraph(disp_name, S("sn")),
-            Paragraph(f"Rs.{int(g['total']):,}", S("am", alignment=TA_RIGHT)),
+            # A "Less: appointment advance" line is minus
+            Paragraph(f"- Rs.{int(abs(g['total'])):,}" if g['total'] < 0 else f"Rs.{int(g['total']):,}",
+                      S("am", alignment=TA_RIGHT)),
         ])
     if not merged_order:
         # A bill with no service lines (bridal advance BR-ADV, due payment

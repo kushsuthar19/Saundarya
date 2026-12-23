@@ -118,30 +118,93 @@ def _compute_day_timing(in_time, out_time):
 appt_router = APIRouter(prefix="/appointments", tags=["appointments"])
 
 
+APPT_COLS = "id,client_name,phone,service,appt_date,appt_time,staff_id,staff_name,advance,status,notes,created_at"
+
+
 @appt_router.get("", response_model=List[AppointmentOut])
 async def list_appointments(
     appt_date: Optional[date] = Query(None),
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    limit: Optional[int] = Query(None, ge=1, le=1000),
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """All appointments (newest date first), or one day's with appt_date.
+    limit is honoured when given (the dashboard asks for today's only)."""
     cursor = db.cursor()
-    sql = """SELECT id, client_name, phone, service, appt_date, appt_time,
-                    staff_id, staff_name, advance, status, notes, created_at
-             FROM appointments WHERE 1=1"""
+    sql = f"SELECT {APPT_COLS} FROM appointments WHERE 1=1"
     params = []
     if appt_date:
-        sql += " AND appt_date = TO_DATE(:1,'YYYY-MM-DD')"; params.append(str(appt_date))
+        params.append(str(appt_date)); sql += f" AND appt_date = TO_DATE(:{len(params)},'YYYY-MM-DD')"
     if status:
-        sql += " AND status = :2"; params.append(status)
+        params.append(status); sql += f" AND status = :{len(params)}"
     if search:
-        sql += " AND UPPER(client_name) LIKE :3"; params.append(f"%{search.upper()}%")
+        params.append(f"%{search.upper()}%"); sql += f" AND UPPER(client_name) LIKE :{len(params)}"
     sql += " ORDER BY appt_date DESC, appt_time"
+    if limit:
+        params.append(limit); sql += f" FETCH FIRST :{len(params)} ROWS ONLY"
     await cursor.execute(sql, params)
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
     return [dict(zip(cols, r)) for r in rows]
+
+
+# ── Appointment advance (Part 3C, from now on only) ─────────────────────
+# The advance is a Daily Entry bill AP-ADV-<appointment id>, dated the day it
+# is taken (India date), so it counts in that day's revenue and in Cash/UPI/
+# Card. A changed advance gets an adjustment bill AP-ADJ-<n> (minus when
+# lowered). Like bridal bills they add to the client's total spent, are not a
+# visit and earn no points. The final bill takes the unused advance off with
+# a "Less: appointment advance (Appt: <id>)" line (entries.py). A cancelled
+# appointment's advance stays in revenue and is not taken off.
+
+@appt_router.get("/advance-available")
+async def appt_advance_for_phone(
+    phone: str = Query(...),
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Unused appointment advances of this phone (last 10 digits), for the
+    final bill to take off. Cancelled appointments and advances already on
+    a bill are left out; old appointments with no AP-ADV bill too."""
+    from backend.routers.entries import appt_advance_available
+    cursor = db.cursor()
+    await cursor.execute(
+        """SELECT a.id, TO_CHAR(a.appt_date,'YYYY-MM-DD'), a.service, a.appt_time FROM appointments a
+           WHERE a.status <> 'Cancelled' AND a.phone IS NOT NULL
+             AND SUBSTR(REGEXP_REPLACE(a.phone,'[^0-9]',''),-10) = SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)
+             AND EXISTS (SELECT 1 FROM daily_entries d WHERE d.inv_no = 'AP-ADV-' || a.id)
+           ORDER BY a.appt_date, a.id""",
+        [phone]
+    )
+    out = []
+    for aid, ad, svc, at in await cursor.fetchall():
+        amt = await appt_advance_available(cursor, aid)
+        if amt > 0:
+            out.append({"appt_id": aid, "appt_date": ad, "service": svc, "appt_time": at, "amount": amt})
+    return out
+
+
+async def _appt_bill(cursor, inv_no, appt_id, client_name, phone, amount, pay_method, user_id, adjustment=False):
+    cl_id = await _bridal_client(cursor, client_name, phone, source='Appointment')
+    await _bridal_bill(
+        cursor, inv_no, cl_id, f"{client_name} (Appointment Advance)", phone,
+        today_ist().strftime('%Y-%m-%d'), 'Appointment Advance',
+        f"Appointment advance{' adjustment' if adjustment else ''} (Appt: {appt_id})",
+        amount, pay_method or 'Cash', f"Advance for appointment #{appt_id}", user_id)
+
+
+async def _appt_advance_used_on(cursor, appt_id):
+    """inv_no of the final bill that took this appointment's advance off, else None."""
+    from backend.routers.entries import APPT_ADV_LINE
+    await cursor.execute(
+        """SELECT d.inv_no FROM entry_items i JOIN daily_entries d ON d.id = i.entry_id
+           WHERE i.service_name = :1 FETCH FIRST 1 ROW ONLY""",
+        [f"{APPT_ADV_LINE}{appt_id})"]
+    )
+    row = await cursor.fetchone()
+    return row[0] if row else None
 
 
 @appt_router.post("", response_model=AppointmentOut, status_code=201)
@@ -150,23 +213,32 @@ async def create_appointment(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """The appointment and, if it has an advance, its AP-ADV bill: ONE
+    transaction. Saves the staff link (staff_id) as well as the name."""
     cursor = db.cursor()
     ad = str(data.appt_date) if data.appt_date else None
-    await cursor.execute(
-        """INSERT INTO appointments (client_name, phone, service, appt_date, appt_time,
-           staff_id, staff_name, advance, status, notes, created_by)
-           VALUES (:1,:2,:3,TO_DATE(:4,'YYYY-MM-DD'),:5,:6,:7,:8,:9,:10,:11)
-           RETURNING id INTO :12""",
-        [data.client_name, data.phone, data.service, ad, data.appt_time,
-         data.staff_id, data.staff_name, data.advance, data.status, data.notes,
-         int(current_user["id"]), cursor.var(oracledb.NUMBER)]
-    )
-    new_id = int(cursor.bindvars[-1].getvalue()[0])
-    await db.commit()
-    await cursor.execute(
-        "SELECT id,client_name,phone,service,appt_date,appt_time,staff_id,staff_name,advance,status,notes,created_at FROM appointments WHERE id=:1",
-        [new_id]
-    )
+    try:
+        await cursor.execute(
+            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO appointments (client_name, phone, service, appt_date, appt_time,
+               staff_id, staff_name, advance, status, notes, created_by)
+               VALUES (:1,:2,:3,TO_DATE(:4,'YYYY-MM-DD'),:5,:6,:7,:8,:9,:10,:11)
+               RETURNING id INTO :12""",
+            [data.client_name, data.phone, data.service, ad, data.appt_time,
+             data.staff_id, data.staff_name, data.advance, data.status, data.notes,
+             int(current_user["id"]), cursor.var(oracledb.NUMBER)]
+        )
+        new_id = int(cursor.bindvars[-1].getvalue()[0])
+        if float(data.advance or 0) > 0:
+            await _appt_bill(cursor, f"AP-ADV-{new_id}", new_id, data.client_name, data.phone,
+                             float(data.advance), data.advance_pay_method, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Appointment save failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the appointment. Nothing was saved. Please try again.")
+    await cursor.execute(f"SELECT {APPT_COLS} FROM appointments WHERE id=:1", [new_id])
     row = await cursor.fetchone()
     cols = [d[0].lower() for d in cursor.description]
     return dict(zip(cols, row))
@@ -185,7 +257,6 @@ async def get_appt(
     )
     row = await cursor.fetchone()
     if not row:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Appointment not found")
     cols = [d[0].lower() for d in cursor.description]
     return dict(zip(cols, row))
@@ -196,36 +267,120 @@ async def delete_appt(
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Owner only. ONE transaction: the appointment and its unused advance
+    bills (AP-ADV / AP-ADJ, with their total spent). Refused when the
+    advance was already taken off a final bill."""
     cursor = db.cursor()
     try:
-        await cursor.execute("DELETE FROM appointments WHERE id=:1", [appt_id])
+        await cursor.execute("SELECT id FROM appointments WHERE id=:1 FOR UPDATE", [appt_id])
+        if not await cursor.fetchone():
+            return {"deleted": appt_id}
+        used_on = await _appt_advance_used_on(cursor, appt_id)
+        if used_on:
+            raise HTTPException(400, f"This appointment's advance is already taken off bill {used_on}. Remove it from that bill first.")
+        await cursor.execute(
+            """SELECT id, client_id, net_total FROM daily_entries
+               WHERE (inv_no LIKE 'AP-ADV-%' OR inv_no LIKE 'AP-ADJ-%') AND services LIKE :1""",
+            [f"%(Appt: {appt_id})%"]
+        )
+        for eid, cid, net in await cursor.fetchall():
+            if cid and net:
+                await cursor.execute(
+                    """UPDATE /*+ DISABLE_PARALLEL_DML */ clients
+                       SET total_spent = GREATEST(0, NVL(total_spent,0) - :1), updated_at = SYSTIMESTAMP WHERE id = :2""",
+                    [float(net), cid])
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM entry_items WHERE entry_id=:1", [eid])
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM daily_entries WHERE id=:1", [eid])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM appointments WHERE id=:1", [appt_id])
         await db.commit()
         return {"deleted": appt_id}
+    except HTTPException:
+        await db.rollback(); raise
     except Exception as e:
         await db.rollback()
-        from fastapi import HTTPException
-        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+        logger.error(f"Appointment delete {appt_id} failed, nothing deleted: {e}")
+        raise HTTPException(status_code=500, detail="Could not delete the appointment. Nothing was deleted. Please try again.")
 
 @appt_router.patch("/{appt_id}")
 async def update_appt(
     appt_id: int,
     data: dict,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Staff and owner can edit (owner decision). The date is sent to the
+    database with an explicit YYYY-MM-DD format (it used to depend on the
+    session's date format and fail). Saves staff_id as well as the name. A
+    changed advance gets an AP-ADJ bill (minus when lowered), dated today, in
+    the same transaction."""
     cursor = db.cursor()
-    fields = []
-    values = []
-    allowed = ['client_name','phone','service','appt_date','appt_time','staff_name','advance','status','notes']
-    for k,v2 in data.items():
-        if k in allowed:
+    allowed = ['client_name','phone','service','appt_date','appt_time','staff_id','staff_name','advance','status','notes']
+    if 'status' in data and data['status'] not in ("Confirmed", "Pending", "Completed", "Cancelled"):
+        raise HTTPException(400, "Status must be Confirmed, Pending, Completed or Cancelled")
+    fields, values = [], []
+    for k, v2 in data.items():
+        if k not in allowed:
+            continue
+        if v2 == "":
+            v2 = None
+        if k == 'appt_date':
+            if v2:
+                try:
+                    v2 = date.fromisoformat(str(v2)[:10]).isoformat()
+                except ValueError:
+                    raise HTTPException(400, "Date must be YYYY-MM-DD")
+            fields.append(f"appt_date=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
+        elif k == 'staff_id':
+            v2 = int(v2) if v2 not in (None, "") else None
+            fields.append(f"staff_id=:{len(values)+1}")
+        elif k == 'advance':
+            v2 = float(v2 or 0)
+            fields.append(f"advance=:{len(values)+1}")
+        else:
             fields.append(f"{k}=:{len(values)+1}")
-            values.append(v2)
+        values.append(v2)
     if not fields:
         return {"error": "No valid fields"}
-    values.append(appt_id)
-    await cursor.execute(f"UPDATE appointments SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}", values)
-    await db.commit()
+    try:
+        await cursor.execute(
+            "SELECT client_name, phone, NVL(advance,0) FROM appointments WHERE id=:1 FOR UPDATE", [appt_id])
+        prev = await cursor.fetchone()
+        if not prev:
+            raise HTTPException(404, "Appointment not found")
+        prev_name, prev_phone, prev_adv = prev
+        new_adv = float(data['advance'] or 0) if 'advance' in data else float(prev_adv or 0)
+        delta = round(new_adv - float(prev_adv or 0), 2)
+        if delta:
+            used_on = await _appt_advance_used_on(cursor, appt_id)
+            if used_on:
+                raise HTTPException(400, f"This advance is already taken off bill {used_on}; it can't be changed.")
+            pay_m = data.get('advance_pay_method') or 'Cash'
+            if delta < 0 and str(pay_m).startswith('Split'):
+                raise HTTPException(400, "Choose one payment method for an advance that is lowered.")
+        values.append(appt_id)
+        await cursor.execute(
+            f"UPDATE /*+ DISABLE_PARALLEL_DML */ appointments SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
+            values)
+        if delta:
+            name = data.get('client_name') or prev_name
+            phone = data.get('phone', prev_phone)
+            # First advance on an appointment saved without one -> its AP-ADV
+            # bill; otherwise an adjustment for the difference.
+            await cursor.execute("SELECT COUNT(*) FROM daily_entries WHERE inv_no=:1", [f"AP-ADV-{appt_id}"])
+            has_adv_bill = (await cursor.fetchone())[0] > 0
+            if not has_adv_bill and float(prev_adv or 0) == 0:
+                inv = f"AP-ADV-{appt_id}"; adj = False
+            else:
+                await cursor.execute("SELECT seq_inv.NEXTVAL FROM DUAL")
+                inv = f"AP-ADJ-{(await cursor.fetchone())[0]}"; adj = True
+            await _appt_bill(cursor, inv, appt_id, name, phone, delta, pay_m, int(current_user["id"]), adjustment=adj)
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Appointment edit {appt_id} failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the changes. Nothing was changed. Please try again.")
     return {"updated": appt_id}
 
 @appt_router.patch("/{appt_id}/status")
@@ -240,7 +395,7 @@ async def update_status(
         raise HTTPException(400, f"Status must be one of {allowed}")
     cursor = db.cursor()
     await cursor.execute(
-        "UPDATE appointments SET status=:1, updated_at=SYSTIMESTAMP WHERE id=:2",
+        "UPDATE /*+ DISABLE_PARALLEL_DML */ appointments SET status=:1, updated_at=SYSTIMESTAMP WHERE id=:2",
         [status, appt_id]
     )
     if cursor.rowcount == 0:
@@ -1064,9 +1219,9 @@ async def _reverse_beauty_points(cursor, client_id, inv_no):
 SPENT_MARK = "[in total spent]"
 
 
-async def _bridal_client(cursor, client_name, phone):
-    """Client for a bridal bill: matched on the last 10 phone digits, else
-    created (source 'Bridal'), exactly as before."""
+async def _bridal_client(cursor, client_name, phone, source='Bridal'):
+    """Client for a bridal (or appointment-advance) bill: matched on the last
+    10 phone digits, else created (source 'Bridal' / 'Appointment')."""
     if phone:
         await cursor.execute(
             """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
@@ -1078,8 +1233,8 @@ async def _bridal_client(cursor, client_name, phone):
             return row[0]
     await cursor.execute(
         """INSERT /*+ DISABLE_PARALLEL_DML */ INTO clients (name,phone,source,client_type,visit_count,total_spent)
-           VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
-        [client_name, phone, cursor.var(oracledb.NUMBER)]
+           VALUES (:1,:2,:3,'New',0,0) RETURNING id INTO :4""",
+        [client_name, phone, source, cursor.var(oracledb.NUMBER)]
     )
     return int(cursor.bindvars[-1].getvalue()[0])
 

@@ -4,10 +4,12 @@ via APScheduler (in-process; no OS-level cron needed). Registered from
 main.py's lifespan on startup, shut down on app shutdown.
 
 Four jobs:
-  - run_winback_30_job()          ('winback_30') — any client whose
-    last_visit was exactly 30 days ago (first, gentler reminder).
-  - run_winback_job()             ('winback') — any client whose last_visit
-    was exactly 60 days ago (follow-up if they still haven't come back).
+  - run_winback_30_job()          ('winback_30') — New/Regular clients whose
+    last_visit was 30 days ago (first, gentler reminder).
+  - run_winback_job()             ('winback') — New/Regular clients whose
+    last_visit was 60 days ago (follow-up if they still haven't come back).
+    Both skip Exclusive members and clients with an upcoming appointment,
+    and catch up a day the job didn't run (see _winback_candidates).
   - run_membership_expiry_job()   ('membership') — Exclusive memberships
     expiring in exactly 7, 3, or 0 days.
   - run_bridal_auto_complete_job() — Active bridal bookings whose event
@@ -102,20 +104,47 @@ async def _already_sent_today(cursor, client_id, template_key: str) -> bool:
     return bool(row and row[0] > 0)
 
 
+# A day the job didn't run (server down, crash) is caught up by the next
+# run: clients whose day passed within the last WINBACK_CATCHUP_DAYS are
+# still candidates, and wa_log makes sure each client gets each win-back
+# message at most once per absence (nothing logged since their last visit).
+WINBACK_CATCHUP_DAYS = 7
+
+
+async def _winback_candidates(cursor, days: int, template_key: str):
+    """Clients due a win-back message `days` after their last visit (or up
+    to WINBACK_CATCHUP_DAYS later if that day was missed). Skipped:
+    Exclusive members (they get the membership reminder), clients with an
+    upcoming Confirmed/Pending appointment (matched by phone, last 10
+    digits), and anyone already sent this message since their last visit."""
+    await cursor.execute(
+        f"""SELECT c.id, c.name, c.phone FROM clients c
+           WHERE c.phone IS NOT NULL
+             AND c.last_visit IS NOT NULL
+             AND :today_ist - TRUNC(c.last_visit) BETWEEN {int(days)} AND {int(days) + WINBACK_CATCHUP_DAYS}
+             AND NVL(c.client_type,'New') <> 'Exclusive'
+             AND NOT EXISTS (
+                 SELECT 1 FROM appointments a
+                 WHERE a.status IN ('Confirmed','Pending')
+                   AND TRUNC(a.appt_date) >= :today_ist
+                   AND a.phone IS NOT NULL
+                   AND SUBSTR(REGEXP_REPLACE(a.phone,'[^0-9]',''),-10) = SUBSTR(REGEXP_REPLACE(c.phone,'[^0-9]',''),-10))
+             AND NOT EXISTS (
+                 SELECT 1 FROM wa_log w
+                 WHERE w.client_id = c.id AND w.template_key = :tkey
+                   AND w.sent_at >= CAST(TRUNC(c.last_visit) AS TIMESTAMP))""",
+        {"today_ist": today_ist(), "tkey": template_key}
+    )
+    return await cursor.fetchall()
+
+
 async def run_winback_job():
-    """Any client (New/Regular/Exclusive) whose last recorded visit was
-    exactly 60 days ago today."""
+    """New/Regular clients whose last recorded visit was 60 days ago
+    (missed days caught up, see _winback_candidates)."""
     try:
         async with get_connection() as db:
             cursor = db.cursor()
-            await cursor.execute(
-                """SELECT id, name, phone FROM clients
-                   WHERE phone IS NOT NULL
-                     AND last_visit IS NOT NULL
-                     AND :today_ist - TRUNC(last_visit) = 60""",
-                {"today_ist": today_ist()}
-            )
-            rows = await cursor.fetchall()
+            rows = await _winback_candidates(cursor, 60, "winback")
             sent = 0
             for client_id, name, phone in rows:
                 if await _already_sent_today(cursor, client_id, "winback"):
@@ -140,14 +169,7 @@ async def run_winback_30_job():
     try:
         async with get_connection() as db:
             cursor = db.cursor()
-            await cursor.execute(
-                """SELECT id, name, phone FROM clients
-                   WHERE phone IS NOT NULL
-                     AND last_visit IS NOT NULL
-                     AND :today_ist - TRUNC(last_visit) = 30""",
-                {"today_ist": today_ist()}
-            )
-            rows = await cursor.fetchall()
+            rows = await _winback_candidates(cursor, 30, "winback_30")
             # The approved template has an Image header, so a media URL is
             # required on every send — without one the send fails outright.
             image_url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/static/winback-30day.png" if settings.PUBLIC_BASE_URL else None
@@ -271,6 +293,62 @@ async def run_bridal_auto_complete_job():
         logger.error(f"Bridal auto-complete job failed: {e}")
 
 
+MEMBERSHIP_EXPIRED_NOTE = "Membership expired"
+
+
+async def _expire_memberships(cursor) -> list:
+    """Owner rule: a membership whose expiry date has passed (India date)
+    ends. Status Expired, the client goes back to Regular (so stops earning
+    points) and the points go to 0, recorded in the points history as
+    'Membership expired'. Running it again changes nothing (only Active
+    memberships are picked)."""
+    await cursor.execute(
+        """SELECT m.id, m.client_id,
+                  NVL((SELECT SUM(CASE WHEN l.entry_type='redeem' THEN -l.points ELSE l.points END)
+                       FROM beauty_points_log l WHERE l.membership_id=m.id), 0)
+           FROM memberships m
+           WHERE m.status = 'Active' AND m.expiry_date IS NOT NULL
+             AND TRUNC(m.expiry_date) < :today_ist
+           FOR UPDATE OF m.status""",
+        {"today_ist": today_ist()}
+    )
+    rows = await cursor.fetchall()
+    for mem_id, client_id, balance in rows:
+        balance = int(balance or 0)
+        if balance > 0:
+            await cursor.execute(
+                """INSERT /*+ DISABLE_PARALLEL_DML */ INTO beauty_points_log
+                       (membership_id, entry_type, points, reference_inv, notes)
+                   VALUES (:1, 'redeem', :2, 'EXPIRED', :3)""",
+                [mem_id, balance, MEMBERSHIP_EXPIRED_NOTE]
+            )
+        await cursor.execute(
+            """UPDATE /*+ DISABLE_PARALLEL_DML */ memberships
+               SET status='Expired', beauty_points=0,
+                   notes = NVL(notes,'') || ' [Expired: membership end date passed]',
+                   updated_at = SYSTIMESTAMP
+               WHERE id=:1""",
+            [mem_id]
+        )
+        await cursor.execute(
+            "UPDATE /*+ DISABLE_PARALLEL_DML */ clients SET client_type='Regular' WHERE id=:1 AND client_type='Exclusive'",
+            [client_id]
+        )
+    return [(r[0], int(r[2] or 0)) for r in rows]
+
+
+async def _complete_past_appointments(cursor) -> int:
+    """Confirmed appointments whose date has passed (India date) are marked
+    Completed. Pending and Cancelled are left as they are."""
+    await cursor.execute(
+        """UPDATE /*+ DISABLE_PARALLEL_DML */ appointments
+           SET status='Completed', updated_at=SYSTIMESTAMP
+           WHERE status='Confirmed' AND appt_date IS NOT NULL AND TRUNC(appt_date) < :today_ist""",
+        {"today_ist": today_ist()}
+    )
+    return cursor.rowcount
+
+
 async def run_membership_inactivity_job():
     """Exclusive members with no visit in 60 days (+ their grace_days) are
     discontinued and moved back to Regular. Exactly the rule, queries and
@@ -310,6 +388,27 @@ async def run_membership_inactivity_job():
                         + (f" (membership ids {[r[0] for r in to_discontinue]})" if to_discontinue else "") + ".")
     except Exception as e:
         logger.error(f"Membership inactivity job failed: {e}")
+
+    # Same night job: memberships past their expiry date, then past
+    # appointments. Each is its own transaction, so one failing doesn't
+    # undo or block the others.
+    try:
+        async with get_connection() as db:
+            cursor = db.cursor()
+            expired = await _expire_memberships(cursor)
+            await db.commit()
+            logger.info(f"Membership expiry: {len(expired)} membership(s) expired"
+                        + (f" (membership id, points zeroed: {expired})" if expired else "") + ".")
+    except Exception as e:
+        logger.error(f"Membership expiry step failed, nothing changed: {e}")
+    try:
+        async with get_connection() as db:
+            cursor = db.cursor()
+            done = await _complete_past_appointments(cursor)
+            await db.commit()
+            logger.info(f"Appointments: {done} past Confirmed appointment(s) marked Completed.")
+    except Exception as e:
+        logger.error(f"Past appointments step failed, nothing changed: {e}")
 
 
 def _try_lock() -> bool:

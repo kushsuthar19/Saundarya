@@ -171,7 +171,95 @@ async def create_entry(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
-    cursor =  db.cursor()
+    cursor = db.cursor()
+    try:
+        entry_id, client_id, net, pts_to_add = await create_entry_tx(cursor, data, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        try: await db.rollback()
+        except Exception: pass
+        raise
+    except Exception as e:
+        try: await db.rollback()
+        except Exception: pass
+        logger.error(f"Bill save failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the bill. Nothing was saved. Please try again.")
+
+    # ── WhatsApp: auto-send Daily Entry confirmation ────────────────────
+    # Regular clients get "daily_entry"; Exclusive members get
+    # "exclusive_points" instead (never both — the points one already
+    # covers what the visit was for). This is purely best-effort: any
+    # failure here is logged and swallowed, never allowed to fail the
+    # save that already succeeded above. Skips silently if there's no
+    # phone on file — nothing to send to.
+    if data.phone:
+        background_tasks.add_task(
+            _send_entry_whatsapp, data.phone, data.client_name, _wa_services_list(data.items),
+            net, data.entry_date, client_id, entry_id, pts_to_add,
+        )
+
+    return await _get_entry_with_items(entry_id, cursor)
+
+
+APPT_ADV_LINE = "Less: appointment advance (Appt: "   # + "<id>)"
+
+
+def appt_line_id(service_name: str):
+    """Appointment id of a 'Less: appointment advance (Appt: <id>)' line, else None."""
+    s = service_name or ""
+    if s.startswith(APPT_ADV_LINE) and s.endswith(")"):
+        try: return int(s[len(APPT_ADV_LINE):-1])
+        except ValueError: return None
+    return None
+
+
+async def appt_advance_available(cursor, appt_id: int, exclude_entry_id=None) -> float:
+    """Unused advance of one appointment: its AP-ADV / AP-ADJ bills, if no
+    other bill has taken it off yet (0 if cancelled, already used, or old
+    appointment saved before Part 3C with no advance bill)."""
+    await cursor.execute("SELECT status FROM appointments WHERE id=:1", [appt_id])
+    row = await cursor.fetchone()
+    if not row or row[0] == 'Cancelled':
+        return 0.0
+    await cursor.execute(
+        """SELECT COUNT(*) FROM entry_items WHERE service_name=:1 AND (:2 IS NULL OR entry_id<>:3)""",
+        [f"{APPT_ADV_LINE}{appt_id})", exclude_entry_id, exclude_entry_id]
+    )
+    if (await cursor.fetchone())[0]:
+        return 0.0
+    await cursor.execute(
+        "SELECT NVL(SUM(net_total),0) FROM daily_entries WHERE services LIKE :1 AND (inv_no LIKE 'AP-ADV-%' OR inv_no LIKE 'AP-ADJ-%')",
+        [f"%(Appt: {appt_id})%"]
+    )
+    return float((await cursor.fetchone())[0] or 0)
+
+
+async def check_appt_advance_lines(cursor, items, exclude_entry_id=None) -> float:
+    """Every 'Less: appointment advance' line must take off exactly that
+    appointment's unused advance, once. Returns the total taken off."""
+    total = 0.0
+    seen = set()
+    for item in items:
+        aid = appt_line_id(item.service_name)
+        if aid is None:
+            continue
+        avail = await appt_advance_available(cursor, aid, exclude_entry_id)
+        if aid in seen or avail <= 0:
+            raise HTTPException(400, "This appointment advance was already used or is not available.")
+        if abs(-item.price * item.qty - avail) > 0.009:
+            raise HTTPException(400, f"The appointment advance to take off is Rs.{avail:,.0f}.")
+        seen.add(aid)
+        total += avail
+    return total
+
+
+async def create_entry_tx(cursor, data: DailyEntryCreate, user_id: int):
+    """Save one bill and everything it does (client, visit, total spent,
+    points, staff counters) on the caller's transaction, without committing.
+    Used by POST /entries and by membership enrolment / renewal, so their fee
+    bill is saved together with the membership. Returns
+    (entry_id, client_id, net, pts_to_add)."""
+    appt_adv_taken = await check_appt_advance_lines(cursor, data.items)
     inv_no = await _get_next_inv_no(cursor)
 
     # Calculate totals
@@ -302,7 +390,9 @@ async def create_entry(
     # The membership enrollment fee itself never earns points — only the
     # 20 joining gift points apply at signup; everything else accrues from
     # real services booked after the join date.
-    pts_to_add = int(net // 100) if data.visit_type != 'Membership' else 0
+    # A 'Less: appointment advance' line lowers this bill's net, but the
+    # advance was money paid for these services: points count on both.
+    pts_to_add = int((net + appt_adv_taken) // 100) if data.visit_type != 'Membership' else 0
     if pts_to_add > 0 and client_id:
         try:
             # Log points earned first — :1=pts, :2=inv_no string, :3=client_id
@@ -358,7 +448,7 @@ async def create_entry(
            RETURNING id INTO :16""",
         [inv_no, client_id, data.client_name, data.phone, str(data.entry_date),
          data.visit_type, services_str, gross, data.discount, net, data.pay_method,
-         nv, nv, data.remarks, int(current_user["id"]),
+         nv, nv, data.remarks, user_id,
          cursor.var(oracledb.NUMBER)]
     )
     eid_val = cursor.bindvars[-1].getvalue()
@@ -383,22 +473,7 @@ async def create_entry(
                 [line_total * (await _get_staff_commission(item.staff_id, cursor) / 100), item.staff_id]
             )
 
-    await db.commit()
-
-    # ── WhatsApp: auto-send Daily Entry confirmation ────────────────────
-    # Regular clients get "daily_entry"; Exclusive members get
-    # "exclusive_points" instead (never both — the points one already
-    # covers what the visit was for). This is purely best-effort: any
-    # failure here is logged and swallowed, never allowed to fail the
-    # save that already succeeded above. Skips silently if there's no
-    # phone on file — nothing to send to.
-    if data.phone:
-        background_tasks.add_task(
-            _send_entry_whatsapp, data.phone, data.client_name, _wa_services_list(data.items),
-            net, data.entry_date, client_id, entry_id, pts_to_add,
-        )
-
-    return await _get_entry_with_items(entry_id, cursor)
+    return entry_id, client_id, net, pts_to_add
 
 
 async def _send_entry_whatsapp(phone, client_name, wa_services_str, net, entry_date,
@@ -616,6 +691,9 @@ async def delete_entry(
         if str(inv_no or "").upper().startswith(BRIDAL_BILL_PREFIXES):
             raise HTTPException(status_code=400,
                                 detail="This is a bridal payment. Change it from its booking.")
+        if str(inv_no or "").upper().startswith(APPT_BILL_PREFIXES):
+            raise HTTPException(status_code=400,
+                                detail="This is an appointment advance. Change it from the appointment.")
         net_total = float(net_total or 0)
         await cursor.execute(
             "SELECT staff_id, line_total FROM entry_items WHERE entry_id=:1 AND staff_id IS NOT NULL",
@@ -703,6 +781,7 @@ async def _staff_counters(cursor, lines, sign: int):
 
 POINTS_REVERSED_NOTE = "Bill deleted – points reversed"
 BRIDAL_BILL_PREFIXES = ("BR-ADV", "BR-DUE", "BR-ADJ")
+APPT_BILL_PREFIXES = ("AP-ADV", "AP-ADJ")
 
 
 async def _reverse_entry_points(cursor, client_id, inv_no):
@@ -762,6 +841,13 @@ async def update_entry(
 
         items = data.get('items')
         if items:
+            # An appointment advance line kept or added on edit must still
+            # match that appointment's unused advance (this bill excluded).
+            from types import SimpleNamespace
+            await check_appt_advance_lines(
+                cursor, [SimpleNamespace(service_name=str(it.get('service_name') or ''),
+                                         price=float(it.get('price') or 0), qty=int(it.get('qty') or 1))
+                         for it in items], exclude_entry_id=entry_id)
             gross = sum(float(it.get('price') or 0) * float(it.get('qty') or 1) for it in items)
         else:
             # No service lines (e.g. a bridal advance bill): its amount stays
@@ -845,7 +931,14 @@ async def update_entry(
         erow = await cursor.fetchone()
         if erow and erow[1]:
             inv_no, e_client_id, e_visit_type, e_net = erow
-            correct_pts = int(float(e_net) // 100) if e_visit_type != 'Membership' else 0
+            # Same as create: an appointment advance taken off this bill
+            # still earns its points.
+            await cursor.execute(
+                "SELECT NVL(-SUM(line_total),0) FROM entry_items WHERE entry_id=:1 AND service_name LIKE :2",
+                [entry_id, APPT_ADV_LINE + "%"]
+            )
+            adv_taken = float((await cursor.fetchone())[0] or 0)
+            correct_pts = int((float(e_net) + adv_taken) // 100) if e_visit_type != 'Membership' else 0
             await cursor.execute(
                 """SELECT l.id, l.points FROM beauty_points_log l
                    JOIN memberships m ON m.id=l.membership_id AND m.client_id=:1
