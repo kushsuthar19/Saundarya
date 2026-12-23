@@ -13,7 +13,8 @@ import oracledb
 
 from backend.core.config import settings
 from backend.core.database import get_db
-from backend.core.ist import today_ist, now_ist
+from backend.core.ist import today_ist, now_ist, fy_start_year, fy_bounds
+from backend.core.payments import amount_sql, filter_sql, METHODS
 from backend.core.security import get_current_user, require_admin
 from backend.schemas.schemas import (
     AppointmentCreate, AppointmentOut,
@@ -2384,7 +2385,7 @@ async def revenue_stats(
     cursor = db.cursor()
     today_str = str(today_ist())
     month_str = today_ist().strftime("%Y-%m")
-    year_str = today_ist().strftime("%Y")
+    fy_from, fy_to = fy_bounds(fy_start_year())   # "this year" = 1 Apr - 31 Mar
 
     async def scalar(sql, params=None, multi=False):
         await cursor.execute(sql, params or [])
@@ -2402,34 +2403,16 @@ async def revenue_stats(
         [month_str]
     )
     year = await scalar(
-        "SELECT COALESCE(SUM(net_total),0) FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY')=:1",
-        [year_str]
+        "SELECT COALESCE(SUM(net_total),0) FROM daily_entries "
+        "WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1",
+        [fy_from, fy_to]
     )
-    # Split-aware cash/upi/card totals
-    # Handles: Cash, UPI, GPay, Card, Split|Cash:N|UPI:N|Card:N
+    # Cash/UPI/Card totals via the shared payment helper (backend/core/payments.py):
+    # UPI includes GPay/UPI and Bank Transfer; split parts count under their own method.
     cash_upi_card = await scalar(
-        """SELECT
-            SUM(CASE
-                WHEN pay_method='Cash' THEN net_total
-                WHEN pay_method LIKE 'Split|%' THEN
-                    CASE WHEN REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1) IS NOT NULL
-                         THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1))
-                         ELSE 0 END
-                ELSE 0 END) as cash_total,
-            SUM(CASE
-                WHEN pay_method IN ('UPI','GPay','GPay/UPI') THEN net_total
-                WHEN pay_method LIKE 'Split|%' THEN
-                    CASE WHEN REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1) IS NOT NULL
-                         THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1))
-                         ELSE 0 END
-                ELSE 0 END) as upi_total,
-            SUM(CASE
-                WHEN pay_method='Card' THEN net_total
-                WHEN pay_method LIKE 'Split|%' THEN
-                    CASE WHEN REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1) IS NOT NULL
-                         THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1))
-                         ELSE 0 END
-                ELSE 0 END) as card_total
+        f"""SELECT SUM({amount_sql('Cash')}) as cash_total,
+                   SUM({amount_sql('UPI')}) as upi_total,
+                   SUM({amount_sql('Card')}) as card_total
            FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY-MM')=:1""",
         [month_str], multi=True
     )
@@ -2468,7 +2451,10 @@ async def revenue_daily(
         sql += " AND entry_date=TO_DATE(:1,'YYYY-MM-DD')"; params.append(str(entry_date))
     elif month:
         sql += " AND TO_CHAR(entry_date,'YYYY-MM')=:1"; params.append(month)
-    if pay_method:
+    if pay_method in METHODS:
+        # Cash / UPI / Card: bills paid that way plus split bills with a part in it
+        sql += " AND " + filter_sql(pay_method)
+    elif pay_method:
         sql += f" AND pay_method=:{len(params)+1}"; params.append(pay_method)
     sql += " ORDER BY entry_date DESC, id DESC"
     await cursor.execute(sql, params)
@@ -2479,11 +2465,13 @@ async def revenue_daily(
 
 @revenue_router.get("/monthly")
 async def revenue_monthly(
-    year: str = Query(default=str(today_ist().year)),
+    year: Optional[str] = Query(None, description="financial year by its start year: 2026 = 1 Apr 2026 - 31 Mar 2027"),
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
+    # Worked out on each request (India date), not once when the app started.
+    fy_from, fy_to = fy_bounds(int(year) if year else fy_start_year())
     # Split-aware cash/upi/card totals — same pattern /revenue/stats already
     # uses. Handles: Cash, UPI/GPay/GPay-UPI, Card, Split|Cash:N|UPI:N|Card:N.
     # Previously only matched the exact words 'Cash'/'UPI'/'Card', so a
@@ -2491,37 +2479,19 @@ async def revenue_monthly(
     # never matched any of the three and silently contributed ₹0 to all of
     # them here, even though the Net column next to it was already correct.
     await cursor.execute(
-        """SELECT TO_CHAR(entry_date,'MM') as month_num,
+        f"""SELECT TO_CHAR(entry_date,'MM') as month_num,
                   COUNT(*) as entries,
                   SUM(gross_total) as gross,
                   SUM(discount) as discounts,
                   SUM(net_total) as net,
-                  SUM(CASE
-                      WHEN pay_method='Cash' THEN net_total
-                      WHEN pay_method LIKE 'Split|%' THEN
-                          CASE WHEN REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1) IS NOT NULL
-                               THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Cash:([0-9]+)',1,1,'',1))
-                               ELSE 0 END
-                      ELSE 0 END) as cash,
-                  SUM(CASE
-                      WHEN pay_method IN ('UPI','GPay','GPay/UPI') THEN net_total
-                      WHEN pay_method LIKE 'Split|%' THEN
-                          CASE WHEN REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1) IS NOT NULL
-                               THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'UPI:([0-9]+)',1,1,'',1))
-                               ELSE 0 END
-                      ELSE 0 END) as upi,
-                  SUM(CASE
-                      WHEN pay_method='Card' THEN net_total
-                      WHEN pay_method LIKE 'Split|%' THEN
-                          CASE WHEN REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1) IS NOT NULL
-                               THEN TO_NUMBER(REGEXP_SUBSTR(pay_method,'Card:([0-9]+)',1,1,'',1))
-                               ELSE 0 END
-                      ELSE 0 END) as card
+                  SUM({amount_sql('Cash')}) as cash,
+                  SUM({amount_sql('UPI')}) as upi,
+                  SUM({amount_sql('Card')}) as card
            FROM daily_entries
-           WHERE TO_CHAR(entry_date,'YYYY')=:1
+           WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1
            GROUP BY TO_CHAR(entry_date,'MM')
-           ORDER BY month_num""",
-        [year]
+           ORDER BY MIN(entry_date)""",
+        [fy_from, fy_to]
     )
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
@@ -2558,7 +2528,7 @@ async def reports_summary(
 ):
     cursor = db.cursor()
     month_str = today_ist().strftime("%Y-%m")
-    year_str = today_ist().strftime("%Y")
+    fy_from, fy_to = fy_bounds(fy_start_year())   # "this year" = 1 Apr - 31 Mar
 
     async def sc(sql, p=None):
         await cursor.execute(sql, p or [])
@@ -2575,18 +2545,24 @@ async def reports_summary(
         """SELECT COALESCE(SUM(advance_paid),0) FROM bridal_bookings
            WHERE TO_CHAR(booking_date,'YYYY-MM')=:1""", [month_str]
     )
-    daily_year = await sc("SELECT COALESCE(SUM(net_total),0) FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY')=:1", [year_str])
+    daily_year = await sc(
+        "SELECT COALESCE(SUM(net_total),0) FROM daily_entries "
+        "WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1",
+        [fy_from, fy_to])
     bridal_advance_year = await sc(
         """SELECT COALESCE(SUM(advance_paid),0) FROM bridal_bookings
-           WHERE TO_CHAR(booking_date,'YYYY')=:1""", [year_str]
+           WHERE booking_date >= TO_DATE(:1,'YYYY-MM-DD') AND booking_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
+        [fy_from, fy_to]
     )
     return {
         "monthly_revenue": daily_month,
         "bridal_advance_month": bridal_advance_month,
-        "total_profit_month": daily_month + bridal_advance_month,
+        # Income = bills only. Bridal advance is already a bill (BR-ADV), so
+        # adding it again here counted it twice.
+        "total_profit_month": daily_month,
         "yearly_revenue": daily_year,
         "bridal_advance_year": bridal_advance_year,
-        "total_profit_year": daily_year + bridal_advance_year,
+        "total_profit_year": daily_year,
         "total_clients": await sc("SELECT COUNT(*) FROM clients"),
         "bridal_bookings": await sc("SELECT COUNT(*) FROM bridal_bookings"),
         "staff_count": await sc("SELECT COUNT(*) FROM staff WHERE is_active=1"),

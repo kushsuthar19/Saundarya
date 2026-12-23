@@ -26,6 +26,18 @@ def today_ist() -> date:
     return now_ist().date()
 
 
+def fy_start_year(day: date | None = None) -> int:
+    """Financial year (1 Apr – 31 Mar) that `day` (default: India today) is
+    in, named by the year it starts: 15 Feb 2027 -> 2026 (FY 2026-27)."""
+    day = day or today_ist()
+    return day.year if day.month >= 4 else day.year - 1
+
+
+def fy_bounds(start_year: int) -> tuple[str, str]:
+    """('YYYY-04-01', 'YYYY+1-03-31') for that financial year."""
+    return f"{start_year}-04-01", f"{start_year + 1}-03-31"
+
+
 def ist_day_utc_bounds(day: date) -> tuple[datetime, datetime]:
     """[start, end) of an India calendar day expressed in UTC, as naive
     datetimes, for comparing against columns stamped with the database's

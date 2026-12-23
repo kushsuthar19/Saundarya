@@ -11,6 +11,7 @@ import io
 import os
 from datetime import date, datetime
 from backend.core.ist import today_ist, now_ist
+from backend.core.payments import pay_amounts, describe as describe_payment
 from typing import List, Dict, Any
 
 from reportlab.lib.pagesizes import A4
@@ -257,7 +258,7 @@ def _daily_story(entry, items):
     story.append(Paragraph(
         f"<b>Client:</b>  {entry.get('client_name','')}   |   "
         f"<b>Phone:</b>  {entry.get('phone','') or '—'}   |   "
-        f"<b>Payment:</b>  {entry.get('pay_method','Cash')}",
+        f"<b>Payment:</b>  {describe_payment(entry.get('pay_method') or 'Cash', entry.get('net_total', 0))}",
         S("ci")))
     story.append(Spacer(1, 4*mm))
 
@@ -301,6 +302,15 @@ def _daily_story(entry, items):
             Paragraph(disp_name, S("sn")),
             Paragraph(f"Rs.{int(g['total']):,}", S("am", alignment=TA_RIGHT)),
         ])
+    if not merged_order:
+        # A bill with no service lines (bridal advance BR-ADV, due payment
+        # BR-DUE, adjustment BR-ADJ): show what it was for and its amount.
+        merged_order.append("__bill")
+        rows.append([
+            Paragraph("1", S("sr", alignment=TA_CENTER)),
+            Paragraph(str(entry.get("services") or entry.get("visit_type") or "Payment"), S("sn")),
+            Paragraph(f"Rs.{int(float(entry.get('gross_total', 0) or 0)):,}", S("am", alignment=TA_RIGHT)),
+        ])
     while len(rows) <= 6:
         rows.append(["", "", ""])
 
@@ -321,10 +331,12 @@ def _daily_story(entry, items):
     gross = float(entry.get("gross_total", 0))
     disc  = float(entry.get("discount", 0))
     net   = float(entry.get("net_total", 0))
-    meth  = entry.get("pay_method", "Cash")
-    cash  = net if meth == "Cash"          else (net/2 if meth=="Split" else 0)
-    onl   = net if meth in ("UPI","Card")  else (net/2 if meth=="Split" else 0)
-    pend  = max(0, gross - cash - onl)
+    # Shared payment reading (backend/core/payments.py): real split amounts,
+    # GPay/UPI and Bank Transfer count as online.
+    paid  = pay_amounts(entry.get("pay_method") or "Cash", net)
+    cash  = paid["cash"]
+    onl   = paid["upi"] + paid["card"]
+    pend  = max(0, net - cash - onl)
 
     tr = [
         [Paragraph("Total Services", S("tl")),

@@ -1660,7 +1660,6 @@ table tbody tr:hover td{background:var(--bg2)}
       <div class="kpi k-sky"><i class="kpi-ico fas fa-mobile-alt"></i><div class="kpi-l">UPI (Month)</div><div class="kpi-v" id="rv-upi">₹0</div></div>
       <div class="kpi k-rose"><i class="kpi-ico fas fa-exclamation-triangle"></i><div class="kpi-l">Pending Dues</div><div class="kpi-v" id="rv-pd">₹0</div><div class="kpi-s">Owner only</div></div>
     <div class="kpi k-violet"><i class="kpi-ico fas fa-gem"></i><div class="kpi-l">Bridal Advance</div><div class="kpi-v" id="rv-adv">₹0</div><div class="kpi-s">Collected</div></div>
-    <div class="kpi k-teal"><i class="kpi-ico fas fa-chart-line"></i><div class="kpi-l">Total Profit</div><div class="kpi-v" id="rv-profit">₹0</div><div class="kpi-s">Daily + Bridal</div></div>
     </div>
     <!-- Calendar View -->
     <div id="rv-cv" style="display:none">
@@ -2910,6 +2909,7 @@ async function editEntry(id){
         <select id="ee-pay" onchange="eeToggleSplit()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
           <option ${(e.pay_method||'Cash')==='Cash'?'selected':''}>Cash</option>
           <option ${e.pay_method==='UPI'?'selected':''}>UPI</option>
+          <option ${e.pay_method==='GPay/UPI'?'selected':''}>GPay/UPI</option>
           <option ${e.pay_method==='Card'?'selected':''}>Card</option>
           <option ${(e.pay_method||'').startsWith('Split')?'selected':''}>Split</option>
         </select></div>
@@ -3077,7 +3077,8 @@ function eeRemoveRow(i){
   eeCalc();
 }
 
-async function saveEntryEdit(id){
+function saveEntryEdit(id){return withSaveLock('ee',document.querySelector('[onclick^="saveEntryEdit("]'),()=>_saveEntryEdit(id));}
+async function _saveEntryEdit(id){
   // Collect all service rows
   const tbody=document.getElementById('ee-svc-tbody');
   const items=[];
@@ -3114,6 +3115,11 @@ async function saveEntryEdit(id){
     }
     return pm;
   })();
+  if(payMethod.startsWith('Split|')){
+    const a=parseSplitPay(payMethod,0);
+    if(Math.abs(a.cash+a.upi+a.card-net)>0.009&&!confirm("Amounts don't match the bill. Save anyway?"))return;
+  }
+  if((v('ee-date')?.value||'')>td()&&!confirm('This date is in the future. Are you sure?'))return;
   const r=await apiCall('PATCH',`/entries/${id}`,{
     client_name:v('ee-name')?.value?.trim()||'',
     phone:v('ee-phone')?.value?.trim()||null,
@@ -3169,7 +3175,8 @@ function sendWaAppt(phone,name,svc,date,time){
 // ═══════════════════════════════════════════════════════════════
 // CLIENTS
 // ═══════════════════════════════════════════════════════════════
-async function saveClient(){
+function saveClient(){return withSaveLock('cl',v('cl-save-btn'),_saveClient);}
+async function _saveClient(){
   const nm=v('cl-n').value.trim();if(!nm){toast('Enter name','var(--rose)');return;}
   const r=await apiCall('POST','/clients',{
     name:nm,phone:v('cl-ph').value||null,
@@ -3183,7 +3190,8 @@ async function saveClient(){
   renderClients('');
 }
 
-async function saveExclusiveMember(){
+function saveExclusiveMember(){return withSaveLock('em',document.querySelector('[onclick="saveExclusiveMember()"]'),_saveExclusiveMember);}
+async function _saveExclusiveMember(){
   const nm=v('em-name').value.trim();
   const ph=v('em-phone').value.trim();
   if(!nm){toast('Enter client name','var(--rose)');return;}
@@ -3918,11 +3926,26 @@ function calcSplitTotal(){
   if(el)el.textContent=fmt(total);
 }
 
-async function saveDe(){
+// One save at a time: while a save is running its button is disabled and
+// further clicks are ignored; the button comes back when it finishes (or fails).
+const _saveLocks={};
+async function withSaveLock(key,btn,fn){
+  if(_saveLocks[key])return;
+  _saveLocks[key]=true;if(btn)btn.disabled=true;
+  try{return await fn();}
+  finally{_saveLocks[key]=false;if(btn)btn.disabled=false;}
+}
+function saveDe(){return withSaveLock('de',document.querySelector('[onclick="saveDe()"]'),_saveDe);}
+async function _saveDe(){
   const nm=v('de-n').value.trim();if(!nm){toast('Enter client name','var(--rose)');return;}
   if(!selectedSvcs.length){toast('Select at least one service','var(--rose)');return;}
   const tot=selectedSvcs.reduce((a,s)=>a+(s.price||0)*(s.qty||1),0);
   const disc=parseFloat(v('de-disc').value)||0;
+  if((v('de-pay').value||'Cash')==='Split'){
+    const paid=(parseFloat(v('de-split-cash')?.value)||0)+(parseFloat(v('de-split-upi')?.value)||0)+(parseFloat(v('de-split-card')?.value)||0);
+    if(Math.abs(paid-Math.max(0,tot-disc))>0.009&&!confirm("Amounts don't match the bill. Save anyway?"))return;
+  }
+  if(v('de-dt').value>td()&&!confirm('This date is in the future. Are you sure?'))return;
   const items=selectedSvcs.map(s=>({
     service_name:s.name,price:s.price||0,qty:s.qty||1,
     staff_id:s.staffId||null,staff_name:s.staff||null,
@@ -4022,7 +4045,18 @@ function parseSplitPay(pm,netTotal){
 // method, so both must count as UPI here or those amounts silently drop
 // out of the total (that's why advance/membership money wasn't being counted).
 function isUpiMethod(pm){
-  return pm==='UPI'||pm==='GPay'||pm==='GPay/UPI';
+  return pm==='UPI'||pm==='GPay'||pm==='GPay/UPI'||pm==='Bank Transfer';
+}
+
+// The one shared Cash/UPI/Card reading of a bill (same rules as the server's
+// backend/core/payments.py): split parts count under their own method,
+// GPay/UPI and Bank Transfer count as UPI/online. An old bare "Split" with
+// no amounts is not guessed: it counts in no part (netTotal not passed).
+function payAmounts(pm,net){
+  pm=pm||'Cash';net=net||0;
+  const sp=parseSplitPay(pm);
+  if(sp)return sp;
+  return {cash:pm==='Cash'?net:0,upi:isUpiMethod(pm)?net:0,card:pm==='Card'?net:0,estimated:false};
 }
 
 // Formats a created_at timestamp (e.g. "2026-08-20T14:32:10.123456") into a
@@ -4061,12 +4095,8 @@ function renderDeMethodTotal(rows,fp){
   if(!fp){el.style.display='none';return;}
   let cash=0,upi=0,card=0;
   rows.forEach(e=>{
-    const pm=e.pay_method||'Cash',net=e.net_total||0;
-    const sp=parseSplitPay(pm,net);
-    if(sp){cash+=sp.cash;upi+=sp.upi;card+=sp.card;}
-    else if(pm==='Cash')cash+=net;
-    else if(isUpiMethod(pm))upi+=net;
-    else if(pm==='Card')card+=net;
+    const a=payAmounts(e.pay_method,e.net_total);
+    cash+=a.cash;upi+=a.upi;card+=a.card;
   });
   const totals={Cash:cash,UPI:upi,GPay:upi,Card:card};
   el.textContent=`${fp} Total: ${fmt(totals[fp]||0)}`;
@@ -6403,12 +6433,8 @@ async function updateDashPaymentSplit(){
   // widget can never drift out of sync with it again.
   let cash=0,upi=0,card=0;
   rows.forEach(e=>{
-    const amt=e.net_total||0,pm=e.pay_method||'Cash';
-    const sp=parseSplitPay(pm,amt);
-    if(sp){cash+=sp.cash;upi+=sp.upi;card+=sp.card;}
-    else if(pm==='Cash')cash+=amt;
-    else if(isUpiMethod(pm))upi+=amt;
-    else if(pm==='Card')card+=amt;
+    const a=payAmounts(e.pay_method,e.net_total);
+    cash+=a.cash;upi+=a.upi;card+=a.card;
   });
   const total=cash+upi+card;
   const pct=(val)=>total?Math.round(val/total*100):0;
@@ -6466,11 +6492,8 @@ async function renderDashPaySplitCalendar(){
     const d=String(r.entry_date||'').substring(0,10);
     if(!dayMap[d])dayMap[d]={cash:0,upi:0,card:0};
     const amt=r.net_total||0,pm=r.pay_method||'Cash';
-    const sp=parseSplitPay(pm,amt);
-    if(sp){dayMap[d].cash+=sp.cash;dayMap[d].upi+=sp.upi;dayMap[d].card+=sp.card;}
-    else if(pm==='Cash')dayMap[d].cash+=amt;
-    else if(isUpiMethod(pm))dayMap[d].upi+=amt;
-    else if(pm==='Card')dayMap[d].card+=amt;
+    const a=payAmounts(pm,amt);
+    dayMap[d].cash+=a.cash;dayMap[d].upi+=a.upi;dayMap[d].card+=a.card;
   });
   const days=Object.keys(dayMap).sort().reverse();
   if(!days.length){grid.innerHTML='<div style="color:var(--ink4);padding:10px;font-size:11px;text-align:center">No payments this month</div>';return;}
@@ -6503,9 +6526,6 @@ async function updateRevKpis(){
   // Show bridal advance collected and total pipeline
   s('rv-adv',fmt(r.advance_paid_total||0));
   s('rv-brtotal',fmt(r.bridal_total_value||0));
-  // Total profit = daily revenue + bridal advances collected
-  const totalProfit=(r.this_month||0)+(r.advance_paid_total||0);
-  s('rv-profit',fmt(totalProfit));
   renderPendingDues();renderRevDaily();
 }
 async function renderAttHistory(){
@@ -6743,11 +6763,8 @@ async function renderRevCalendar(){
     const amt=r.net_total||0,pm=r.pay_method||'Cash';
     dayMap[d].total+=amt;
     dayMap[d].count+=1;
-    const sp=parseSplitPay(pm,amt);
-    if(sp){dayMap[d].cash+=sp.cash;dayMap[d].upi+=sp.upi;dayMap[d].card+=sp.card;}
-    else if(pm==='Cash')dayMap[d].cash+=amt;
-    else if(isUpiMethod(pm))dayMap[d].upi+=amt;
-    else if(pm==='Card')dayMap[d].card+=amt;
+    const a=payAmounts(pm,amt);
+    dayMap[d].cash+=a.cash;dayMap[d].upi+=a.upi;dayMap[d].card+=a.card;
   });
 
   // Build calendar
@@ -6830,10 +6847,12 @@ async function renderRevDaily(){
     </td>
   </tr>`).join('');
 }
-function buildYrSel(){const sel=v('rv-ys');if(!sel||sel.options.length>2)return;const y=new Date().getFullYear();[y,y-1,y-2].forEach(yr=>{const o=document.createElement('option');o.value=yr;o.textContent=yr;sel.appendChild(o);});}
+// Financial year (1 Apr - 31 Mar), named by the year it starts in: 2026 = 2026-27
+function fyStart(){const d=new Date();return d.getMonth()>=3?d.getFullYear():d.getFullYear()-1;}
+function buildYrSel(){const sel=v('rv-ys');if(!sel||sel.options.length>2)return;const y=fyStart();[y,y-1,y-2].forEach(yr=>{const o=document.createElement('option');o.value=yr;o.textContent=yr+'-'+String(yr+1).slice(2);sel.appendChild(o);});}
 async function renderRevMonthly(){
   const tb=v('rv-mtb');if(!tb)return;
-  const yr=v('rv-ys')?.value||new Date().getFullYear();
+  const yr=v('rv-ys')?.value||fyStart();
   const rows=await apiCall('GET',`/revenue/monthly?year=${yr}`);if(!rows)return;
   const mn=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   if(!rows.length){tb.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--ink4);padding:16px">No data</td></tr>';return;}
@@ -6841,7 +6860,7 @@ async function renderRevMonthly(){
 }
 async function renderRevYearly(){
   const tb=v('rv-ytb');if(!tb)return;
-  const yr=v('rv-ys')?.value||new Date().getFullYear();
+  const yr=v('rv-ys')?.value||fyStart();
   const rows=await apiCall('GET',`/revenue/monthly?year=${yr}`);if(!rows)return;
   const mn=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const total=rows.reduce((a,r)=>a+(parseFloat(r.net)||0),0);
@@ -6855,17 +6874,11 @@ async function updateReports(){
   if(_role!=='admin')return;
   const r=await apiCall('GET','/reports/summary');if(!r)return;
   const s=(id,val)=>{const e=v(id);if(e)e.textContent=val;};
-  // Show total profit (daily + bridal) in reports
+  // Income = bills only (bridal advances are already bills)
   s('rpt-m',fmt(r.total_profit_month||r.monthly_revenue||0));
   s('rpt-y',fmt(r.total_profit_year||r.yearly_revenue||0));
   s('rpt-cl',r.total_clients||0);s('rpt-br',r.bridal_bookings||0);
   s('rpt-st',r.staff_count||0);s('rpt-ent',r.total_entries||0);
-  // Update report card subtitles to show breakdown
-  const mEl=v('rpt-m');
-  if(mEl&&r.bridal_advance_month>0){
-    const sub=mEl.parentElement?.querySelector('.kpi-s');
-    if(sub)sub.textContent=`Daily: ${fmt(r.monthly_revenue||0)} + Bridal: ${fmt(r.bridal_advance_month||0)}`;
-  }
   renderSvcRevReport();renderStaffPerfReport();
 }
 async function renderSvcRevReport(){
@@ -7324,8 +7337,8 @@ async function detectClientByPhone(phone){
   // if the field still holds the same number that was actually looked up.
   if(v('de-ph')?.value!==phone)return;
   if(!r){clearDeClientChip();return;} // no match (new client, or number no longer matches anyone)
-  // Pre-fill name
-  const nameEl=v('de-n');if(nameEl&&!nameEl.value)nameEl.value=r.name||'';
+  // Phone matched a client: the Name box always shows that client's name
+  const nameEl=v('de-n');if(nameEl&&r.name)nameEl.value=r.name;
   // Show client info chip
   let chip=v('de-client-chip');
   if(!chip){
