@@ -25,6 +25,7 @@ from backend.schemas.schemas import (
 )
 from backend.services.pdf_service import generate_bridal_invoice, generate_sider_invoice
 from backend.services.whatsapp_service import send_whatsapp_message, build_bridal_invoice_message, send_whatsapp_template
+from backend.services import inquiry_meta as inq_meta
 from backend.core.security import hash_password
 
 logger = logging.getLogger(__name__)
@@ -238,10 +239,14 @@ async def create_appointment(
         await db.rollback()
         logger.error(f"Appointment save failed, nothing saved: {e}")
         raise HTTPException(status_code=500, detail="Could not save the appointment. Nothing was saved. Please try again.")
+    # The appointment is saved: an open inquiry with this phone becomes Converted
+    converted = await inq_meta.auto_convert(db, data.phone, "Appointment", f"#{new_id}", int(current_user["id"]))
     await cursor.execute(f"SELECT {APPT_COLS} FROM appointments WHERE id=:1", [new_id])
     row = await cursor.fetchone()
     cols = [d[0].lower() for d in cursor.description]
-    return dict(zip(cols, row))
+    out = dict(zip(cols, row))
+    out["inquiry_converted"] = converted
+    return out
 
 
 @appt_router.get("/{appt_id}")
@@ -2011,6 +2016,12 @@ async def create_bridal(
         logger.error(f"Bridal booking save failed, nothing saved: {e}")
         raise HTTPException(status_code=500, detail="Could not save the booking. Nothing was saved. Please try again.")
 
+    # The booking is saved: an open inquiry with this phone becomes Converted
+    await cursor.execute("SELECT job_no FROM bridal_bookings WHERE id=:1", [new_id])
+    jrow = await cursor.fetchone()
+    converted = await inq_meta.auto_convert(db, data.phone, "Bridal", (jrow[0] if jrow else None) or f"#{new_id}",
+                                            int(current_user["id"]))
+
     # ── WhatsApp: auto-send booking confirmation ────────────────────────
     # One template per booking_type — never more than one of the three
     # fires for a given booking. Best-effort: any failure here is logged
@@ -2033,7 +2044,9 @@ async def create_bridal(
         except Exception as wa_err:
             logger.error(f"Bridal auto WhatsApp send failed (non-fatal): {wa_err}")
 
-    return await _get_bridal(new_id, cursor)
+    out = await _get_bridal(new_id, cursor)
+    out["inquiry_converted"] = converted
+    return out
 
 
 @bridal_router.get("/{booking_id}", response_model=BridalOut)
@@ -2792,79 +2805,164 @@ async def pending_dues(
 reports_router = APIRouter(prefix="/reports", tags=["reports"])
 
 
+def _norm_service(name) -> str:
+    """Same service written differently ('Hair Cut', 'haircut ') -> one key."""
+    return "".join((name or "").lower().split())
+
+
 @reports_router.get("/summary")
 async def reports_summary(
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to this month (India)"),
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Every number of the Reports page for one month. Income = bills only
+    (bridal and appointment advances are bills already). The financial-year
+    figure runs from 1 April up to the end of the chosen month."""
     cursor = db.cursor()
-    month_str = today_ist().strftime("%Y-%m")
-    fy_from, fy_to = fy_bounds(fy_start_year())   # "this year" = 1 Apr - 31 Mar
+    month, yr, mo, dim, m_start, m_end = _month_bounds(month)
+    fy_from, _fy_to = fy_bounds(fy_start_year(date(yr, mo, 1)))
 
-    async def sc(sql, p=None):
-        await cursor.execute(sql, p or [])
-        r = await cursor.fetchone()
-        return r[0] if r else 0
+    async def income(d_from, d_to):
+        await cursor.execute(
+            f"""SELECT COALESCE(SUM(net_total),0), COUNT(*),
+                       COALESCE(SUM({amount_sql('Cash')}),0),
+                       COALESCE(SUM({amount_sql('UPI')}),0),
+                       COALESCE(SUM({amount_sql('Card')}),0)
+                FROM daily_entries
+                WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
+            [d_from, d_to])
+        tot, n, cash, upi, card = await cursor.fetchone()
+        tot, cash, upi, card = float(tot or 0), float(cash or 0), float(upi or 0), float(card or 0)
+        # Old bills saved as a bare "Split" with no amounts belong to no
+        # method (Part 3A rule); shown on their own line so the parts add up.
+        return {"total": tot, "bills": int(n or 0), "cash": cash, "upi": upi, "card": card,
+                "unsplit": round(tot - cash - upi - card, 2)}
 
-    daily_month = await sc("SELECT COALESCE(SUM(net_total),0) FROM daily_entries WHERE TO_CHAR(entry_date,'YYYY-MM')=:1", [month_str])
-    # booking_date (not updated_at) is what actually represents "when the
-    # advance was paid" — updated_at changes on ANY edit to the booking
-    # (fixing a phone number, adding an add-on, anything), which was
-    # silently re-attributing old advances to whatever month they were
-    # last touched in, inflating that month/year's total.
-    bridal_advance_month = await sc(
-        """SELECT COALESCE(SUM(advance_paid),0) FROM bridal_bookings
-           WHERE TO_CHAR(booking_date,'YYYY-MM')=:1""", [month_str]
-    )
-    daily_year = await sc(
-        "SELECT COALESCE(SUM(net_total),0) FROM daily_entries "
-        "WHERE entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1",
-        [fy_from, fy_to])
-    bridal_advance_year = await sc(
-        """SELECT COALESCE(SUM(advance_paid),0) FROM bridal_bookings
-           WHERE booking_date >= TO_DATE(:1,'YYYY-MM-DD') AND booking_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
-        [fy_from, fy_to]
-    )
+    inc_month = await income(m_start, m_end)
+    inc_fy = await income(fy_from, m_end)
+
+    # Bridal bookings whose event (wedding_date) falls in the month, by status
+    await cursor.execute(
+        """SELECT NVL(status,'Active'), COUNT(*), COALESCE(SUM(GREATEST(NVL(balance_due,0),0)),0)
+           FROM bridal_bookings
+           WHERE wedding_date >= TO_DATE(:1,'YYYY-MM-DD') AND wedding_date < TO_DATE(:2,'YYYY-MM-DD') + 1
+           GROUP BY NVL(status,'Active')""", [m_start, m_end])
+    bridal = {s: {"count": 0, "due": 0.0} for s in ("Active", "Completed", "Cancelled")}
+    for st, n, due in await cursor.fetchall():
+        b = bridal.setdefault(st, {"count": 0, "due": 0.0})
+        b["count"] += int(n or 0); b["due"] += float(due or 0)
+
+    await cursor.execute(
+        """SELECT COUNT(DISTINCT client_id) FROM daily_entries
+           WHERE client_id IS NOT NULL
+             AND entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
+        [m_start, m_end])
+    clients_month = int((await cursor.fetchone())[0] or 0)
+    await cursor.execute(
+        """SELECT COUNT(DISTINCT a.staff_id) FROM attendance a JOIN staff s ON s.id=a.staff_id
+           WHERE s.is_active=1 AND a.is_present=1
+             AND a.att_date >= TO_DATE(:1,'YYYY-MM-DD') AND a.att_date < TO_DATE(:2,'YYYY-MM-DD') + 1""",
+        [m_start, m_end])
+    staff_worked = int((await cursor.fetchone())[0] or 0)
+    await cursor.execute("SELECT COUNT(*) FROM staff WHERE is_active=1")
+    staff_count = int((await cursor.fetchone())[0] or 0)
+
     return {
-        "monthly_revenue": daily_month,
-        "bridal_advance_month": bridal_advance_month,
-        # Income = bills only. Bridal advance is already a bill (BR-ADV), so
-        # adding it again here counted it twice.
-        "total_profit_month": daily_month,
-        "yearly_revenue": daily_year,
-        "bridal_advance_year": bridal_advance_year,
-        "total_profit_year": daily_year,
-        "total_clients": await sc("SELECT COUNT(*) FROM clients"),
-        "bridal_bookings": await sc("SELECT COUNT(*) FROM bridal_bookings"),
-        "staff_count": await sc("SELECT COUNT(*) FROM staff WHERE is_active=1"),
-        "total_entries": await sc("SELECT COUNT(*) FROM daily_entries"),
+        "month": month, "fy_from": fy_from, "fy_to": m_end,
+        "income_month": inc_month, "income_fy": inc_fy,
+        "bridal": bridal,
+        "clients_month": clients_month,
+        "staff_worked": staff_worked, "staff_count": staff_count,
+        # old names, same meaning, for anything still reading them
+        "monthly_revenue": inc_month["total"], "total_profit_month": inc_month["total"],
+        "yearly_revenue": inc_fy["total"], "total_profit_year": inc_fy["total"],
+        "total_entries": inc_month["bills"],
     }
 
 
 @reports_router.get("/service-revenue")
 async def service_revenue(
-    from_date: Optional[date] = Query(None),
-    to_date: Optional[date] = Query(None),
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to this month (India)"),
     current_user: dict = Depends(require_admin),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Revenue by service for one month, after the bill's discount (shared
+    over the bill's service lines by their price). Names that differ only in
+    case or spaces are one service; the two halves of a service split
+    between staff (same split_group on one bill) count as one service.
+    Lines with no price or a minus price (e.g. 'Less: appointment advance')
+    are not services and are left out."""
     cursor = db.cursor()
-    sql = """SELECT ei.service_name,
-                    COUNT(*) as count,
-                    SUM(ei.line_total) as revenue
-             FROM entry_items ei
-             JOIN daily_entries de ON de.id = ei.entry_id
-             WHERE 1=1"""
-    params = []
-    if from_date:
-        sql += " AND de.entry_date >= TO_DATE(:1,'YYYY-MM-DD')"; params.append(str(from_date))
-    if to_date:
-        sql += " AND de.entry_date <= TO_DATE(:2,'YYYY-MM-DD')"; params.append(str(to_date))
-    sql += " GROUP BY ei.service_name ORDER BY revenue DESC"
-    await cursor.execute(sql, params)
+    month, _yr, _mo, _dim, m_start, m_end = _month_bounds(month)
+    await cursor.execute(
+        """SELECT de.id, NVL(de.discount,0), ei.id, ei.service_name, NVL(ei.line_total,0), ei.split_group
+           FROM entry_items ei JOIN daily_entries de ON de.id = ei.entry_id
+           WHERE de.entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND de.entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1
+           ORDER BY de.id, ei.id""", [m_start, m_end])
     rows = await cursor.fetchall()
-    cols = [d[0].lower() for d in cursor.description]
-    return [dict(zip(cols, r)) for r in rows]
+    pos_total = {}
+    for eid, _disc, _iid, _name, lt, _g in rows:
+        if float(lt) > 0:
+            pos_total[eid] = pos_total.get(eid, 0.0) + float(lt)
+    out, spellings, seen_groups = {}, {}, set()
+    for eid, disc, _iid, name, lt, grp in rows:
+        lt = float(lt)
+        if lt <= 0 or not (name or "").strip():
+            continue
+        base = pos_total[eid]
+        share = lt * max(0.0, base - float(disc)) / base if base else 0.0
+        key = _norm_service(name)
+        r = out.setdefault(key, {"service_name": None, "count": 0, "revenue": 0.0, "gross": 0.0})
+        r["revenue"] += share; r["gross"] += lt
+        if not grp or (eid, grp) not in seen_groups:
+            r["count"] += 1
+            if grp: seen_groups.add((eid, grp))
+        sp = spellings.setdefault(key, {})
+        clean = " ".join(name.split())
+        sp[clean] = sp.get(clean, 0) + 1
+    for key, r in out.items():
+        # the spelling used most; on a tie, the first one billed
+        r["service_name"] = max(spellings[key].items(), key=lambda kv: kv[1])[0]
+        r["revenue"] = round(r["revenue"], 2); r["gross"] = round(r["gross"], 2)
+    return sorted(out.values(), key=lambda r: r["revenue"], reverse=True)
+
+
+@reports_router.get("/clients")
+async def report_clients(
+    month: Optional[str] = Query(None, description="YYYY-MM, defaults to this month (India)"),
+    current_user: dict = Depends(require_admin),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """New vs returning clients and the top 10 clients of a month, from
+    bills. New = the client's first bill ever is in this month."""
+    cursor = db.cursor()
+    month, _yr, _mo, _dim, m_start, m_end = _month_bounds(month)
+    await cursor.execute(
+        """SELECT m.client_id, m.spent, m.bills, m.visits,
+                  (SELECT MIN(p.entry_date) FROM daily_entries p WHERE p.client_id = m.client_id) AS first_bill,
+                  c.name, c.phone, m.any_name
+           FROM (SELECT client_id, SUM(net_total) AS spent, COUNT(*) AS bills,
+                        COUNT(DISTINCT entry_date) AS visits, MAX(client_name) AS any_name
+                 FROM daily_entries
+                 WHERE client_id IS NOT NULL
+                   AND entry_date >= TO_DATE(:1,'YYYY-MM-DD') AND entry_date < TO_DATE(:2,'YYYY-MM-DD') + 1
+                 GROUP BY client_id) m
+           LEFT JOIN clients c ON c.id = m.client_id""", [m_start, m_end])
+    month_start = date.fromisoformat(m_start)
+    new = {"clients": 0, "spent": 0.0}
+    ret = {"clients": 0, "spent": 0.0}
+    rows = []
+    for cid, spent, bills, visits, first, name, phone, any_name in await cursor.fetchall():
+        first_d = first.date() if hasattr(first, "date") else first
+        is_new = first_d is None or first_d >= month_start
+        grp = new if is_new else ret
+        grp["clients"] += 1; grp["spent"] += float(spent or 0)
+        rows.append({"client_id": cid, "name": name or any_name or "", "phone": phone or "",
+                     "spent": float(spent or 0), "bills": int(bills or 0), "visits": int(visits or 0),
+                     "is_new": is_new})
+    rows.sort(key=lambda r: (-r["spent"], r["name"]))
+    return {"month": month, "new": new, "returning": ret, "top": rows[:10]}
 
 
 @reports_router.get("/staff-performance")
@@ -3105,6 +3203,28 @@ async def membership_inactivity_alerts(
 
 inquiry_router = APIRouter(prefix="/inquiries", tags=["inquiries"])
 
+def _inq_text(data: dict, key: str) -> str:
+    return str(data.get(key) or "").strip()
+
+
+def _inq_day(value, what: str):
+    """'' / None -> None, else a YYYY-MM-DD string (400 if it isn't one)."""
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10]).isoformat()
+    except ValueError:
+        raise HTTPException(400, f"{what} must be a date (YYYY-MM-DD)")
+
+
+def _inq_with_meta(row: dict, meta: Optional[dict]) -> dict:
+    m = meta or inq_meta.empty_meta()
+    row.update({"follow_up": m.get("follow_up"), "last_contacted": m.get("last_contacted"),
+                "history": m.get("history") or [], "lost_reason": m.get("lost_reason"),
+                "converted_to": m.get("converted_to")})
+    return row
+
+
 @inquiry_router.get("")
 async def list_inquiries(
     search: Optional[str] = Query(None),
@@ -3112,6 +3232,9 @@ async def list_inquiries(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """All inquiries (Converted ones too: the screen hides them unless the
+    'Converted' filter is chosen, and still counts them), each with its
+    follow-up date, last contacted date, history, reason and booking link."""
     cursor = db.cursor()
     sql = """SELECT id, name, phone, service, event_date, budget, source,
                     status, notes, created_at
@@ -3127,7 +3250,36 @@ async def list_inquiries(
     await cursor.execute(sql, params)
     rows = await cursor.fetchall()
     cols = [d[0].lower() for d in cursor.description]
-    return [dict(zip(cols, r)) for r in rows]
+    metas = await inq_meta.all_meta(cursor)
+    return [_inq_with_meta(dict(zip(cols, r)), metas.get(r[0])) for r in rows]
+
+
+@inquiry_router.get("/follow-ups")
+async def inquiry_follow_ups(
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """Open inquiries (New / Followed Up) whose follow-up date is today or
+    already past (India date), oldest first."""
+    cursor = db.cursor()
+    today = today_ist().isoformat()
+    metas = await inq_meta.all_meta(cursor)
+    due = {iid: m for iid, m in metas.items() if m.get("follow_up") and m["follow_up"] <= today}
+    if not due:
+        return []
+    await cursor.execute(
+        """SELECT id, name, phone, service, event_date, status, created_at
+           FROM inquiries WHERE status IN ('New','Followed Up')""")
+    cols = [d[0].lower() for d in cursor.description]
+    out = []
+    for r in await cursor.fetchall():
+        if r[0] in due:
+            row = _inq_with_meta(dict(zip(cols, r)), due[r[0]])
+            row["overdue"] = row["follow_up"] < today
+            out.append(row)
+    out.sort(key=lambda x: (x["follow_up"], x["id"]))
+    return out
+
 
 @inquiry_router.post("")
 async def create_inquiry(
@@ -3135,16 +3287,35 @@ async def create_inquiry(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    name, phone = _inq_text(data, 'name'), _inq_text(data, 'phone')
+    if not name:
+        raise HTTPException(400, "Enter the client's name")
+    if not phone:
+        raise HTTPException(400, "Enter the phone number")
+    follow_up = _inq_day(data.get('follow_up'), "Follow-up date")
     cursor = db.cursor()
-    await cursor.execute(
-        """INSERT INTO inquiries (name, phone, service, event_date, budget, source, status, notes)
-           VALUES (:1, :2, :3, TO_DATE(:4,'YYYY-MM-DD'), :5, :6, :7, :8)""",
-        [data.get('name'), data.get('phone'), data.get('service'),
-         data.get('date') or None, data.get('budget') or 0,
-         data.get('source','Walk-in'), data.get('status','New'), data.get('notes')]
-    )
-    await db.commit()
-    return {"created": True}
+    try:
+        await cursor.execute(
+            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO inquiries (name, phone, service, event_date, budget, source, status, notes)
+               VALUES (:1, :2, :3, TO_DATE(:4,'YYYY-MM-DD'), :5, :6, :7, :8)
+               RETURNING id INTO :9""",
+            [name, phone, data.get('service'),
+             data.get('date') or None, data.get('budget') or 0,
+             data.get('source','Walk-in'), data.get('status','New'), data.get('notes'),
+             cursor.var(oracledb.NUMBER)]
+        )
+        new_id = int(cursor.bindvars[-1].getvalue()[0])
+        if follow_up:
+            meta = inq_meta.empty_meta(); meta["follow_up"] = follow_up
+            await inq_meta.put_meta(cursor, new_id, meta, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry save failed, nothing saved: {e}")
+        raise HTTPException(500, "Could not save the inquiry. Nothing was saved. Please try again.")
+    return {"created": True, "id": new_id}
 
 @inquiry_router.put("/{inquiry_id}")
 async def update_inquiry(
@@ -3153,25 +3324,91 @@ async def update_inquiry(
     current_user: dict = Depends(get_current_user),
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
+    """Inquiry columns as before, plus follow_up (date or '' to clear) and
+    lost_reason (when marked Not Interested), kept in its system_config row."""
     cursor = db.cursor()
+    for k in ('name', 'phone'):
+        if k in data and not _inq_text(data, k):
+            raise HTTPException(400, "Enter the client's name" if k == 'name' else "Enter the phone number")
+    if data.get('status') == 'Not Interested' and data.get('lost_reason') not in inq_meta.LOST_REASONS:
+        raise HTTPException(400, "Choose why: " + ", ".join(inq_meta.LOST_REASONS))
     fields, values = [], []
     allowed = ['name','phone','service','budget','source','status','notes']
     for k, v2 in data.items():
         if k in allowed:
+            if k in ('name', 'phone'):
+                v2 = _inq_text(data, k)
             fields.append(f"{k}=:{len(values)+1}")
             values.append(v2)
     if data.get('date'):
         fields.append(f"event_date=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
         values.append(data['date'])
-    if not fields:
+    meta_change = 'follow_up' in data or data.get('status') == 'Not Interested'
+    if not fields and not meta_change:
         return {"error": "No valid fields"}
-    values.append(inquiry_id)
-    await cursor.execute(
-        f"UPDATE inquiries SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
-        values
-    )
-    await db.commit()
+    follow_up = _inq_day(data.get('follow_up'), "Follow-up date") if 'follow_up' in data else None
+    try:
+        await cursor.execute("SELECT id FROM inquiries WHERE id=:1 FOR UPDATE", [inquiry_id])
+        if not await cursor.fetchone():
+            raise HTTPException(404, "Inquiry not found")
+        if fields:
+            values.append(inquiry_id)
+            await cursor.execute(
+                f"UPDATE /*+ DISABLE_PARALLEL_DML */ inquiries SET {','.join(fields)},updated_at=SYSTIMESTAMP WHERE id=:{len(values)}",
+                values
+            )
+        if meta_change:
+            meta = await inq_meta.get_meta(cursor, inquiry_id)
+            if 'follow_up' in data:
+                meta["follow_up"] = follow_up
+            if data.get('status') == 'Not Interested':
+                meta["lost_reason"] = data['lost_reason']
+                inq_meta.add_history(meta, f"Not interested: {data['lost_reason']}", contact=False)
+            await inq_meta.put_meta(cursor, inquiry_id, meta, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry {inquiry_id} update failed, nothing changed: {e}")
+        raise HTTPException(500, "Could not update the inquiry. Nothing was changed. Please try again.")
     return {"updated": inquiry_id}
+
+
+@inquiry_router.post("/{inquiry_id}/convert")
+async def convert_inquiry(
+    inquiry_id: int,
+    data: dict,
+    current_user: dict = Depends(get_current_user),
+    db: oracledb.AsyncConnection = Depends(get_db),
+):
+    """'Convert to booking': called by the screen only AFTER the Bridal
+    booking / Appointment opened from this inquiry was saved. Marks it
+    Converted and links it ({type, ref}). Already converted -> unchanged."""
+    kind = data.get('type')
+    ref = str(data.get('ref') or '').strip()
+    if kind not in ('Bridal', 'Appointment', 'Bill') or not ref:
+        raise HTTPException(400, "Booking type and number are needed")
+    cursor = db.cursor()
+    try:
+        await cursor.execute("SELECT status, created_at FROM inquiries WHERE id=:1 FOR UPDATE", [inquiry_id])
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(404, "Inquiry not found")
+        if row[0] == 'Converted':
+            await db.rollback()
+            return {"id": inquiry_id, "already": True,
+                    "converted_to": (await inq_meta.get_meta(cursor, inquiry_id)).get("converted_to")}
+        note = await inq_meta.mark_converted(cursor, inquiry_id, kind, ref, int(current_user["id"]), row[1])
+        await db.commit()
+        return note
+    except HTTPException:
+        await db.rollback(); raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry {inquiry_id} convert failed, nothing changed: {e}")
+        raise HTTPException(500, "Could not mark the inquiry Converted. Please try again.")
+
 
 @inquiry_router.delete("/{inquiry_id}")
 async def delete_inquiry(
@@ -3180,9 +3417,30 @@ async def delete_inquiry(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    await cursor.execute("DELETE FROM inquiries WHERE id=:1", [inquiry_id])
-    await db.commit()
+    try:
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM inquiries WHERE id=:1", [inquiry_id])
+        await inq_meta.delete_meta(cursor, inquiry_id)
+        await db.commit()
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Inquiry {inquiry_id} delete failed, nothing deleted: {e}")
+        raise HTTPException(500, "Could not delete the inquiry. Please try again.")
     return {"deleted": inquiry_id}
+
+
+async def _inq_contacted(db, inquiry_id: int, text: str, user_id) -> None:
+    """Last contacted + history line after a WhatsApp went out. Never fails
+    the send (the message is already gone)."""
+    cursor = db.cursor()
+    try:
+        meta = await inq_meta.get_meta(cursor, inquiry_id)
+        inq_meta.add_history(meta, text)
+        await inq_meta.put_meta(cursor, inquiry_id, meta, user_id)
+        await db.commit()
+    except Exception as e:
+        try: await db.rollback()
+        except Exception: pass
+        logger.error(f"Inquiry {inquiry_id}: could not note '{text}': {e}")
 
 
 @inquiry_router.post("/{inquiry_id}/whatsapp")
@@ -3207,6 +3465,8 @@ async def send_inquiry_whatsapp(
         db, phone, "inquiry", [name, service or "our services"],
         ref_id=inquiry_id, user_name=name,
     )
+    if result.get("success"):
+        await _inq_contacted(db, inquiry_id, "WhatsApp sent", int(current_user["id"]))
     return result
 
 
@@ -3277,4 +3537,6 @@ async def send_inquiry_booklet_whatsapp(
         media_url=doc_url, media_filename=_BOOKLET_DISPLAY_FILENAME,
         ref_id=inquiry_id, user_name=name,
     )
+    if result.get("success"):
+        await _inq_contacted(db, inquiry_id, "Booklet sent", int(current_user["id"]))
     return result

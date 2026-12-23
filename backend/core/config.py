@@ -115,6 +115,9 @@ class Settings(BaseSettings):
     # (entered on the date-click reminder screen), not sent to any client.
     # Template body is just "{{1}}" wrapped in static text (makeup_detail_message).
     AISENSY_CAMPAIGN_BRIDAL_DATE_DIGEST: str = os.getenv("AISENSY_CAMPAIGN_BRIDAL_DATE_DIGEST", "")
+    # Appointment reminder, sent the day before by the morning job (09:05)
+    # to Confirmed appointments with a phone. Empty = not sent (one log line).
+    AISENSY_CAMPAIGN_APPT_REMINDER: str = os.getenv("AISENSY_CAMPAIGN_APPT_REMINDER", "")
 
     # Rate limiting
     RATE_LIMIT_PER_MINUTE: int = 300

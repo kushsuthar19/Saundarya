@@ -15,7 +15,8 @@ Usage:
     python3 -m backend.scripts.run_scheduled_job <job_name>
 
 <job_name> is one of: winback_30, winback, membership_expiry, auto_day_off,
-bridal_auto_complete, membership_inactivity
+bridal_auto_complete, membership_inactivity, appt_reminder
+(appt_reminder also runs at the end of membership_expiry, 09:05)
 """
 import asyncio
 import logging
@@ -31,6 +32,7 @@ JOBS = {
     "auto_day_off": "run_auto_day_off_job",
     "bridal_auto_complete": "run_bridal_auto_complete_job",
     "membership_inactivity": "run_membership_inactivity_job",
+    "appt_reminder": "run_appt_reminder_job",
 }
 
 

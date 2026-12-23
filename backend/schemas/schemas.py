@@ -228,6 +228,8 @@ class AppointmentOut(BaseModel):
     status: str
     notes: Optional[str]
     created_at: Optional[datetime]
+    # Part 4: open inquiries with the same phone marked Converted by this save
+    inquiry_converted: Optional[list] = None
 
 
 # ── Entry Items ───────────────────────────────────────────
@@ -324,6 +326,8 @@ class DailyEntryOut(BaseModel):
     wa_sent: int
     items: List[EntryItemOut] = []
     created_at: Optional[datetime]
+    # Part 4: open inquiries with the same phone marked Converted by this save
+    inquiry_converted: Optional[list] = None
 
 
 # ── Bridal ────────────────────────────────────────────────
@@ -461,6 +465,8 @@ class BridalOut(BaseModel):
     payments: List[BridalPaymentOut] = []
     pdf_token: Optional[str] = None
     created_at: Optional[datetime]
+    # Part 4: open inquiries with the same phone marked Converted by this save
+    inquiry_converted: Optional[list] = None
 
 
 # ── Revenue / Reports ─────────────────────────────────────

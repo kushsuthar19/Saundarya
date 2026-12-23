@@ -25,7 +25,6 @@ from backend.middleware.security import SecurityMiddleware
 from backend.routers.auth import router as auth_router
 from backend.routers.clients import router as clients_router
 from backend.routers.entries import router as entries_router
-from backend.routers.wa_templates import router as wa_templates_router
 from backend.routers.main_routers import (
     appt_router, staff_router, att_router, bridal_router,
     dash_router, revenue_router, reports_router, salary_router,
@@ -107,7 +106,6 @@ app.include_router(reports_router,  prefix=API_PREFIX)
 app.include_router(salary_router,   prefix=API_PREFIX)
 app.include_router(svc_router,      prefix=API_PREFIX)
 app.include_router(inquiry_router, prefix=API_PREFIX)
-app.include_router(wa_templates_router, prefix=API_PREFIX)
 
 # ADMS push receiver — the fingerprint machine calls these /iclock/...
 # paths directly, fixed by its own firmware, so no /api/v1 prefix here.

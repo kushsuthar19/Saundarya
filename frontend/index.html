@@ -700,7 +700,6 @@ table tbody tr:hover td{background:var(--bg2)}
     <button class="nb nc-teal" data-sec="daily" onclick="go(this,'daily')"><i class="fas fa-pen-ruler nb-ico"></i>Daily Entry</button>
     <button class="nb nc-sky" data-sec="clients" onclick="go(this,'clients')"><i class="fas fa-users nb-ico"></i>Clients</button>
     <button class="nb nc-emerald" data-sec="inquiry" onclick="go(this,'inquiry')"><i class="fas fa-phone-alt nb-ico"></i>Inquiry</button>
-    <button class="nb nc-coral" data-sec="broadcast" onclick="go(this,'broadcast')"><i class="fab fa-whatsapp nb-ico"></i>Broadcast</button>
     <button class="nb nc-emerald" data-sec="staff" onclick="go(this,'staff')" data-admin="1"><i class="fas fa-lock nb-ico"></i>Staff</button>
     <button class="nb nc-amber" data-sec="revenue" onclick="go(this,'revenue')" data-admin="1"><i class="fas fa-lock nb-ico"></i>Revenue</button>
     <button class="nb nc-gold" data-sec="reports" onclick="go(this,'reports')" data-admin="1"><i class="fas fa-lock nb-ico"></i>Reports</button>
@@ -787,6 +786,8 @@ table tbody tr:hover td{background:var(--bg2)}
         </div>
       </div></div>
   </div>
+  <div class="card" style="margin-top:14px"><div class="card-hd emerald"><div class="card-hd-t"><i class="fas fa-phone-alt"></i>Follow up today</div></div>
+    <div class="card-body" id="dash-fu-list" style="min-height:40px"></div></div>
 </div>
 
 <!-- ═══ APPOINTMENTS ═══ -->
@@ -1660,6 +1661,7 @@ table tbody tr:hover td{background:var(--bg2)}
       <div class="kpi k-gold"><i class="kpi-ico fas fa-chart-line"></i><div class="kpi-l">This Year</div><div class="kpi-v" id="rv-year">₹0</div></div>
       <div class="kpi k-teal"><i class="kpi-ico fas fa-money-bill-wave"></i><div class="kpi-l">Cash (Month)</div><div class="kpi-v" id="rv-cash">₹0</div></div>
       <div class="kpi k-sky"><i class="kpi-ico fas fa-mobile-alt"></i><div class="kpi-l">UPI (Month)</div><div class="kpi-v" id="rv-upi">₹0</div></div>
+      <div class="kpi k-emerald"><i class="kpi-ico fas fa-credit-card"></i><div class="kpi-l">Card (Month)</div><div class="kpi-v" id="rv-card">₹0</div></div>
       <div class="kpi k-rose"><i class="kpi-ico fas fa-exclamation-triangle"></i><div class="kpi-l">Pending Dues</div><div class="kpi-v" id="rv-pd">₹0</div><div class="kpi-s">Owner only</div></div>
     <div class="kpi k-violet"><i class="kpi-ico fas fa-gem"></i><div class="kpi-l">Bridal Advance</div><div class="kpi-v" id="rv-adv">₹0</div><div class="kpi-s">Collected</div></div>
     </div>
@@ -1751,14 +1753,17 @@ table tbody tr:hover td{background:var(--bg2)}
     <div class="ptitle"><i class="fas fa-chart-bar" style="color:var(--gold)"></i>Reports & Analytics</div>
     <div class="psub">Service revenue, staff performance, client insights</div>
     <div class="nline gold"></div>
-    <div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="btn btn-ghost btn-sm" onclick="lockSec('reports')"><i class="fas fa-lock"></i>Lock</button></div>
+    <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-bottom:10px">
+      <label for="rpt-month" style="font-size:11px;color:var(--ink3)">Month</label>
+      <input type="month" id="rpt-month" class="fsel" style="border:1px solid var(--border);border-radius:var(--r8);padding:6px 10px;font-size:12px;background:var(--surface)" onchange="updateReports()">
+      <button class="btn btn-ghost btn-sm" onclick="lockSec('reports')"><i class="fas fa-lock"></i>Lock</button></div>
     <div class="rg">
-      <div class="rc" style="border-top:3px solid var(--amber)"><i class="fas fa-rupee-sign" style="color:var(--amber);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Monthly Revenue</div><div class="rc-v" id="rpt-m">₹0</div><div class="rc-t">This month</div></div>
-      <div class="rc" style="border-top:3px solid var(--gold)"><i class="fas fa-chart-line" style="color:var(--gold);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Yearly Revenue</div><div class="rc-v" id="rpt-y">₹0</div><div class="rc-t">This year</div></div>
-      <div class="rc" style="border-top:3px solid var(--sky)"><i class="fas fa-users" style="color:var(--sky);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Total Clients</div><div class="rc-v" id="rpt-cl">0</div><div class="rc-t">Registered</div></div>
-      <div class="rc" style="border-top:3px solid var(--violet)"><i class="fas fa-gem" style="color:var(--violet);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Bridal Bookings</div><div class="rc-v" id="rpt-br">0</div><div class="rc-t">Active</div></div>
-      <div class="rc" style="border-top:3px solid var(--emerald)"><i class="fas fa-users-cog" style="color:var(--emerald);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Staff Members</div><div class="rc-v" id="rpt-st">0</div><div class="rc-t">Employees</div></div>
-      <div class="rc" style="border-top:3px solid var(--teal)"><i class="fas fa-receipt" style="color:var(--teal);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Total Entries</div><div class="rc-v" id="rpt-ent">0</div><div class="rc-t">Daily records</div></div>
+      <div class="rc" style="border-top:3px solid var(--amber)"><i class="fas fa-rupee-sign" style="color:var(--amber);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Income this month</div><div class="rc-v" id="rpt-m">₹0</div><div class="rc-t" id="rpt-m-t">This month</div><div class="rc-t" id="rpt-m-split"></div></div>
+      <div class="rc" style="border-top:3px solid var(--gold)"><i class="fas fa-chart-line" style="color:var(--gold);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Income this financial year (Apr–Mar)</div><div class="rc-v" id="rpt-y">₹0</div><div class="rc-t" id="rpt-y-t">From 1 April</div><div class="rc-t" id="rpt-y-split"></div></div>
+      <div class="rc" style="border-top:3px solid var(--sky)"><i class="fas fa-users" style="color:var(--sky);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Clients billed</div><div class="rc-v" id="rpt-cl">0</div><div class="rc-t" id="rpt-cl-t">This month</div></div>
+      <div class="rc" style="border-top:3px solid var(--violet)"><i class="fas fa-gem" style="color:var(--violet);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Bridal bookings (event this month)</div><div class="rc-v" id="rpt-br">0</div><div class="rc-t" id="rpt-br-split">Active 0 · Completed 0 · Cancelled 0</div><div class="rc-t" id="rpt-br-due"></div></div>
+      <div class="rc" style="border-top:3px solid var(--emerald)"><i class="fas fa-users-cog" style="color:var(--emerald);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Staff worked</div><div class="rc-v" id="rpt-st">0</div><div class="rc-t" id="rpt-st-t">This month</div></div>
+      <div class="rc" style="border-top:3px solid var(--teal)"><i class="fas fa-receipt" style="color:var(--teal);font-size:14px;margin-bottom:6px;display:block"></i><div class="rc-l">Bills</div><div class="rc-v" id="rpt-ent">0</div><div class="rc-t">This month</div></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
       <div class="card"><div class="card-hd gold"><div class="card-hd-t"><i class="fas fa-chart-bar"></i>Revenue by Service</div></div>
@@ -1768,6 +1773,13 @@ table tbody tr:hover td{background:var(--bg2)}
           <tbody id="perf-tb"><tr><td colspan="5" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody>
         </table></div></div></div>
     </div>
+    <div class="card" style="margin-top:14px"><div class="card-hd sky"><div class="card-hd-t"><i class="fas fa-user-friends"></i>Clients: new vs returning · Top 10</div></div>
+      <div class="card-body"><div style="display:grid;grid-template-columns:1fr 2fr;gap:14px">
+        <div class="ow"><table style="font-size:11px"><thead><tr><th></th><th>Clients</th><th>Spent</th></tr></thead>
+          <tbody id="rpt-nvr-tb"><tr><td colspan="3" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody></table></div>
+        <div class="ow"><table style="font-size:11px"><thead><tr><th>#</th><th>Client</th><th>Visits</th><th>Bills</th><th>Spent</th></tr></thead>
+          <tbody id="rpt-top-tb"><tr><td colspan="5" style="color:var(--ink4);padding:12px;text-align:center">No data</td></tr></tbody></table></div>
+      </div></div></div>
   </div>
 </div>
 
@@ -1807,6 +1819,7 @@ table tbody tr:hover td{background:var(--bg2)}
           </select>
         </div>
         <div class="fl"><label>Event Date</label><input type="date" id="inq-date"></div>
+        <div class="fl"><label>Follow-up Date</label><input type="date" id="inq-follow"></div>
         <div class="fl"><label>Budget (₹)</label><input type="number" id="inq-budget" placeholder="0"></div>
         <div class="fl"><label>Source</label>
           <select id="inq-source">
@@ -1833,6 +1846,7 @@ table tbody tr:hover td{background:var(--bg2)}
     </select>
     <button class="btn btn-emerald btn-sm" onclick="v('inq-form').style.display='block'"><i class="fas fa-plus"></i>Add Inquiry</button>
   </div>
+  <div id="inq-counts" style="font-size:11px;color:var(--ink3);margin-bottom:8px"></div>
   <!-- Inquiry List -->
   <div class="tbl-wrap">
     <div class="ow"><table><thead><tr>
@@ -1843,38 +1857,12 @@ table tbody tr:hover td{background:var(--bg2)}
   </div>
 </div>
 
-<div id="sec-broadcast" class="sec">
-  <div class="ptitle"><i class="fab fa-whatsapp" style="color:var(--coral)"></i>WhatsApp Broadcast</div>
-  <div class="psub">Save a click-to-send template, then blast it to all clients, a tag, or a hand-picked list. Each template needs its own AiSensy campaign already WhatsApp-approved.</div>
-  <div class="nline" style="background:var(--coral)"></div>
-
-  <div style="display:flex;gap:8px;margin:12px 0;flex-wrap:wrap">
-    <button class="btn btn-emerald btn-sm" onclick="openWaTemplateForm()"><i class="fas fa-plus"></i>New Template</button>
-    <button class="btn btn-ghost btn-sm" onclick="openWaHistoryModal()"><i class="fas fa-history"></i>Send History</button>
+<!-- ═══ INQUIRY CHOICE (Not Interested reason / Convert to booking) ═══ -->
+<div class="modal-ov" id="inq-pick-modal">
+  <div class="modal-box" style="max-width:360px"><button class="modal-close" onclick="inqPickDone(null)"><i class="fas fa-times"></i></button>
+    <div id="inq-pick-title" style="font-weight:700;font-size:14px;margin-bottom:12px"></div>
+    <div id="inq-pick-opts" style="display:flex;flex-direction:column;gap:8px"></div>
   </div>
-
-  <!-- Template create/edit form -->
-  <div id="wa-tmpl-form" style="display:none;margin-bottom:16px">
-    <div class="card"><div class="card-hd emerald"><div class="card-hd-t"><i class="fas fa-file-alt"></i><span id="wa-tmpl-form-title">New Template</span></div></div>
-    <div class="card-body">
-      <input type="hidden" id="wt-id">
-      <div class="fg">
-        <div class="fl"><label>Template Name *</label><input type="text" id="wt-name" placeholder="e.g. Diwali Offer"></div>
-        <div class="fl"><label>AiSensy Campaign Name *</label><input type="text" id="wt-campaign" placeholder="Exact campaign name from AiSensy dashboard"></div>
-      </div>
-      <div style="margin-top:10px">
-        <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:6px">TEMPLATE VARIABLES — in {{1}}, {{2}}... order, matching your approved AiSensy template</label>
-        <div id="wt-params"></div>
-        <button class="btn btn-ghost btn-sm" onclick="addWtParamRow()" style="margin-top:6px"><i class="fas fa-plus"></i>Add Variable</button>
-      </div>
-      <div style="display:flex;gap:8px;margin-top:14px">
-        <button class="btn btn-emerald" onclick="saveWaTemplate()"><i class="fas fa-save"></i>Save Template</button>
-        <button class="btn btn-ghost" onclick="v('wa-tmpl-form').style.display='none'">Cancel</button>
-      </div>
-    </div></div>
-  </div>
-
-  <div id="wa-tmpl-list" class="sg"></div>
 </div>
 
 <!-- ═══ INVOICE MODAL ═══ -->
@@ -2055,7 +2043,7 @@ function toggleDark(){
 // ════════════════════════════════
 // NAV & BREADCRUMB
 // ════════════════════════════════
-const PAGE_NAMES={dash:"Dashboard",appt:"Appointments",bridal:"Bridal Management",daily:"Daily Entry",clients:"Client CRM",inquiry:"Inquiry",broadcast:"WhatsApp Broadcast",staff:"Staff Management",revenue:"Revenue",reports:"Reports & Analytics"};
+const PAGE_NAMES={dash:"Dashboard",appt:"Appointments",bridal:"Bridal Management",daily:"Daily Entry",clients:"Client CRM",inquiry:"Inquiry",staff:"Staff Management",revenue:"Revenue",reports:"Reports & Analytics"};
 
 function go(btn,id){
   if(!id&&btn){id=btn;btn=null;}
@@ -2074,7 +2062,6 @@ function go(btn,id){
   if(id==="daily"){renderDailyView();updateStaffSels();}
   if(id==="clients")renderClients('');
   if(id==="inquiry")renderInquiries('');
-  if(id==="broadcast")renderWaTemplates();
 }
 
 function goPw(btn,id){
@@ -2684,6 +2671,7 @@ async function _saveAppt(){
   });
   if(!r)return;
   toast('<i class="fas fa-calendar-check" style="color:var(--emerald)"></i> Appointment saved!','var(--emerald)');
+  inqAfterSave('Appointment',r,'#'+r.id,nm,v('a-phone').value);
   clearAppt();renderApptTbl();updateDash();
 }
 function clearAppt(){
@@ -3319,6 +3307,8 @@ async function showCfExclusive(){
 }
 // A value as a JavaScript string inside an onclick="..." attribute: any
 // name works (D'Souza, quotes, &), nothing breaks out of the attribute.
+// Text shown inside HTML (names, services typed by staff)
+function esc(x){return String(x??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function jsq(x){return JSON.stringify(String(x??'')).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');}
 
 // Client list in pages of CL_PAGE (same columns, tabs and search).
@@ -3442,240 +3432,6 @@ async function sendWaClient(clientId,name){
   if(!r)return;
   if(r.success)toast('<i class="fas fa-check"></i> WhatsApp sent to '+name,'var(--emerald)');
   else toast('WhatsApp send failed: '+(r.error||'Unknown error'),'var(--rose)');
-}
-
-// ═══════════════════════════════════════════════════════════════
-// WHATSAPP BROADCAST TEMPLATES
-// One AiSensy-approved campaign per template; "Send Broadcast" fans it out
-// to All clients / a tag / a hand-picked list in one click.
-// ═══════════════════════════════════════════════════════════════
-let _waTemplates=[];
-
-async function renderWaTemplates(){
-  const list=await apiCall('GET','/wa-templates');
-  _waTemplates=list||[];
-  const box=v('wa-tmpl-list');if(!box)return;
-  if(!_waTemplates.length){
-    box.innerHTML='<div style="color:var(--ink4);font-size:12px;grid-column:1/-1">No templates yet — click "New Template" to add one (needs an AiSensy-approved campaign first).</div>';
-    return;
-  }
-  box.innerHTML=_waTemplates.map(t=>{
-    const params=(t.params||[]).map(p=>`<span style="background:var(--bg2);border-radius:4px;padding:2px 6px;font-size:10px;margin-right:4px;display:inline-block;margin-bottom:4px">${p.label||'?'}${p.type==='client_name'||p.type==='phone'?' (auto)':''}</span>`).join('');
-    return `<div class="card">
-      <div class="card-body">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start">
-          <div style="font-weight:700;font-size:13px;color:var(--ink)"><i class="fab fa-whatsapp" style="color:#128C7E"></i> ${t.name}</div>
-          <div style="display:flex;gap:6px">
-            <button onclick="openWaTemplateForm(${t.id})" style="background:none;border:none;cursor:pointer;color:var(--ink3)" title="Edit"><i class="fas fa-pen"></i></button>
-            <button onclick="deleteWaTemplate(${t.id})" style="background:none;border:none;cursor:pointer;color:var(--rose)" title="Delete"><i class="fas fa-trash"></i></button>
-          </div>
-        </div>
-        <div style="font-size:11px;color:var(--ink3);margin:4px 0">Campaign: ${t.campaign_name}</div>
-        <div style="margin:8px 0">${params||'<span style="color:var(--ink4);font-size:11px">No variables</span>'}</div>
-        <button class="btn btn-emerald btn-sm" onclick="openWaBroadcastModal(${t.id})" style="width:100%"><i class="fas fa-paper-plane"></i> Send Broadcast</button>
-      </div>
-    </div>`;
-  }).join('');
-}
-
-function openWaTemplateForm(id){
-  const form=v('wa-tmpl-form');form.style.display='block';
-  v('wt-id').value=id||'';
-  const t=id?_waTemplates.find(x=>x.id===id):null;
-  v('wa-tmpl-form-title').textContent=t?'Edit Template':'New Template';
-  v('wt-name').value=t?t.name:'';
-  v('wt-campaign').value=t?t.campaign_name:'';
-  v('wt-params').innerHTML='';
-  (t&&t.params&&t.params.length?t.params:[{label:'Client Name',type:'client_name'}]).forEach(p=>addWtParamRow(p.label,p.type));
-  form.scrollIntoView({behavior:'smooth'});
-}
-
-function addWtParamRow(label,type){
-  const box=v('wt-params');
-  const row=document.createElement('div');
-  row.style.cssText='display:flex;gap:8px;margin-bottom:6px;align-items:center';
-  row.innerHTML=`<input type="text" class="wt-param-label" placeholder="Variable label e.g. Offer Text" value="${(label||'').replace(/"/g,'&quot;')}" style="flex:1;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;background:var(--surface)">
-    <select class="wt-param-type" style="border:1px solid var(--border);border-radius:6px;padding:6px;font-size:12px;background:var(--surface)">
-      <option value="static" ${type==='static'?'selected':''}>Typed each send</option>
-      <option value="client_name" ${type==='client_name'?'selected':''}>Client's Name (auto)</option>
-      <option value="phone" ${type==='phone'?'selected':''}>Client's Phone (auto)</option>
-    </select>
-    <button onclick="this.parentElement.remove()" style="background:none;border:none;cursor:pointer;color:var(--rose)"><i class="fas fa-times"></i></button>`;
-  box.appendChild(row);
-}
-
-async function saveWaTemplate(){
-  const id=v('wt-id').value;
-  const name=v('wt-name').value.trim();
-  const campaign=v('wt-campaign').value.trim();
-  if(!name||!campaign){toast('Enter template name and campaign name','var(--rose)');return;}
-  const params=[...document.querySelectorAll('#wt-params > div')].map(row=>({
-    label:row.querySelector('.wt-param-label').value.trim(),
-    type:row.querySelector('.wt-param-type').value
-  })).filter(p=>p.label);
-  const body={name,campaign_name:campaign,params};
-  const r=id?await apiCall('PUT',`/wa-templates/${id}`,body):await apiCall('POST','/wa-templates',body);
-  if(r){
-    toast('<i class="fas fa-check"></i> Template saved','var(--emerald)');
-    v('wa-tmpl-form').style.display='none';
-    renderWaTemplates();
-  }
-}
-
-async function deleteWaTemplate(id){
-  if(!confirm('Delete this template?'))return;
-  const r=await apiCall('DELETE',`/wa-templates/${id}`);
-  if(r){toast('Template deleted','var(--rose)');renderWaTemplates();}
-}
-
-// ── broadcast composer ────────────────────────────────────────────
-let _waBcastTemplate=null;
-let _waBcastAudience='all';
-let _waBcastPicked=new Set();
-let _waAllClientsCache=null;
-
-async function openWaBroadcastModal(templateId){
-  _waBcastTemplate=_waTemplates.find(t=>t.id===templateId);
-  if(!_waBcastTemplate)return;
-  _waBcastAudience='all';_waBcastPicked=new Set();
-  const modal=v('inv-modal');if(!modal)return;
-  const staticParams=(_waBcastTemplate.params||[]).filter(p=>p.type==='static');
-  const staticInputs=staticParams.map(p=>`
-    <div class="fl"><label>${p.label}</label><input type="text" class="wb-static" data-label="${p.label.replace(/"/g,'&quot;')}" placeholder="${p.label}"></div>
-  `).join('');
-  modal.innerHTML=`<div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
-  <div style="background:var(--surface);border-radius:var(--r12);padding:24px;width:520px;max-width:95vw;max-height:88vh;overflow:auto;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
-    <div style="font-size:15px;font-weight:700;color:var(--ink);margin-bottom:4px"><i class="fab fa-whatsapp" style="color:#128C7E"></i> Send "${_waBcastTemplate.name}"</div>
-    <div style="font-size:11px;color:var(--ink3);margin-bottom:14px">Campaign: ${_waBcastTemplate.campaign_name}</div>
-    ${staticInputs?`<div style="margin-bottom:14px">${staticInputs}</div>`:''}
-    <div style="margin-bottom:10px">
-      <label style="font-size:11px;color:var(--ink3);font-weight:600;display:block;margin-bottom:6px">SEND TO</label>
-      <div style="display:flex;gap:6px;margin-bottom:8px">
-        <button type="button" class="btn btn-sm wb-aud-btn" data-aud="all" onclick="setWbAudience('all')">All Clients</button>
-        <button type="button" class="btn btn-sm btn-ghost wb-aud-btn" data-aud="tag" onclick="setWbAudience('tag')">By Tag</button>
-        <button type="button" class="btn btn-sm btn-ghost wb-aud-btn" data-aud="manual" onclick="setWbAudience('manual')">Pick Clients</button>
-      </div>
-      <div id="wb-audience-body"></div>
-    </div>
-    <div id="wb-count" style="font-size:12px;color:var(--ink3);margin:10px 0;font-weight:600"></div>
-    <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button class="btn btn-ghost" onclick="closeInvModal()">Cancel</button>
-      <button class="btn btn-emerald" onclick="sendWaBroadcast(this)"><i class="fas fa-paper-plane"></i> Send</button>
-    </div>
-  </div>`;
-  modal.style.display='flex';
-  renderWbAudienceBody();
-  updateWbCount();
-}
-
-function setWbAudience(aud){
-  _waBcastAudience=aud;
-  document.querySelectorAll('.wb-aud-btn').forEach(b=>{
-    if(b.dataset.aud===aud)b.classList.remove('btn-ghost');else b.classList.add('btn-ghost');
-  });
-  renderWbAudienceBody();
-  updateWbCount();
-}
-
-async function renderWbAudienceBody(){
-  const box=v('wb-audience-body');if(!box)return;
-  if(_waBcastAudience==='all'){
-    box.innerHTML='<div style="font-size:12px;color:var(--ink3)">Every client with a phone number on file.</div>';
-  }else if(_waBcastAudience==='tag'){
-    const clients=await getAllClientsCached();
-    const tags=[...new Set(clients.map(c=>c.tag).filter(Boolean))];
-    box.innerHTML=`<select id="wb-tag-sel" onchange="updateWbCount()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
-      ${tags.map(t=>`<option value="${t}">${t}</option>`).join('')}
-    </select>`;
-  }else{
-    const clients=await getAllClientsCached();
-    box.innerHTML=`<input type="text" placeholder="Search clients..." oninput="filterWbPickList(this.value)" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface);margin-bottom:6px">
-      <div id="wb-pick-list" style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px"></div>`;
-    renderWbPickList(clients,'');
-  }
-}
-
-function renderWbPickList(clients,search){
-  const box=v('wb-pick-list');if(!box)return;
-  const s=(search||'').toUpperCase();
-  const filtered=clients.filter(c=>!s||(c.name||'').toUpperCase().includes(s)||(c.phone||'').includes(s));
-  box.innerHTML=filtered.slice(0,300).map(c=>`
-    <label style="display:flex;align-items:center;gap:8px;padding:5px 4px;font-size:12px;cursor:pointer">
-      <input type="checkbox" ${_waBcastPicked.has(c.id)?'checked':''} onchange="toggleWbPick(${c.id},this.checked)">
-      ${c.name} <span style="color:var(--ink4)">${c.phone||''}</span>
-    </label>`).join('')||'<div style="color:var(--ink4);font-size:12px;padding:6px">No clients found</div>';
-}
-
-async function filterWbPickList(search){
-  const clients=await getAllClientsCached();
-  renderWbPickList(clients,search);
-}
-
-function toggleWbPick(id,checked){
-  if(checked)_waBcastPicked.add(id);else _waBcastPicked.delete(id);
-  updateWbCount();
-}
-
-async function getAllClientsCached(){
-  if(_waAllClientsCache)return _waAllClientsCache;
-  const r=await apiCall('GET','/clients?limit=500');
-  _waAllClientsCache=r||[];
-  return _waAllClientsCache;
-}
-
-async function updateWbCount(){
-  const box=v('wb-count');if(!box)return;
-  let body={audience:_waBcastAudience};
-  if(_waBcastAudience==='tag'){
-    const sel=v('wb-tag-sel');
-    body.tag=sel?sel.value:'';
-  }else if(_waBcastAudience==='manual'){
-    body.client_ids=[..._waBcastPicked];
-  }
-  const r=await apiCall('POST','/wa-templates/audience-preview',body);
-  box.textContent=r?`${r.count} client${r.count===1?'':'s'} will receive this message`:'';
-}
-
-async function sendWaBroadcast(btn){
-  if(!_waBcastTemplate)return;
-  const staticValues={};
-  document.querySelectorAll('.wb-static').forEach(inp=>{staticValues[inp.dataset.label]=inp.value;});
-  let body={audience:_waBcastAudience,static_values:staticValues};
-  if(_waBcastAudience==='tag'){
-    const sel=v('wb-tag-sel');
-    if(!sel||!sel.value){toast('Select a tag','var(--rose)');return;}
-    body.tag=sel.value;
-  }else if(_waBcastAudience==='manual'){
-    if(!_waBcastPicked.size){toast('Pick at least one client','var(--rose)');return;}
-    body.client_ids=[..._waBcastPicked];
-  }
-  if(!confirm('Send this WhatsApp message now? This cannot be undone.'))return;
-  if(btn){btn.disabled=true;btn.innerHTML='<i class="fas fa-spinner fa-spin"></i> Sending...';}
-  const r=await apiCall('POST',`/wa-templates/${_waBcastTemplate.id}/broadcast`,body);
-  if(btn){btn.disabled=false;btn.innerHTML='<i class="fas fa-paper-plane"></i> Send';}
-  if(r){
-    closeInvModal();
-    toast(`<i class="fas fa-check"></i> Sent ${r.sent}/${r.total}${r.failed?` (${r.failed} failed)`:''}`, r.failed?'var(--amber)':'var(--emerald)');
-  }
-}
-
-// ── send history ──────────────────────────────────────────────────
-async function openWaHistoryModal(){
-  const rows=await apiCall('GET','/wa-templates/broadcasts/history');
-  const modal=v('inv-modal');if(!modal)return;
-  modal.innerHTML=`<div style="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:-1" onclick="closeInvModal()"></div>
-  <div style="background:var(--surface);border-radius:var(--r12);padding:24px;width:560px;max-width:95vw;max-height:80vh;overflow:auto;position:relative;box-shadow:0 24px 80px rgba(0,0,0,.4);z-index:1">
-    <div style="font-size:15px;font-weight:700;color:var(--ink);margin-bottom:14px"><i class="fas fa-history"></i> Broadcast History</div>
-    ${(rows&&rows.length)?rows.map(h=>`
-      <div style="border-bottom:1px solid var(--border);padding:8px 0;font-size:12px">
-        <div style="font-weight:600;color:var(--ink)">${h.template_name||''} <span style="color:var(--ink4);font-weight:400">→ ${h.audience_desc||''}</span></div>
-        <div style="color:var(--ink3)">${h.sent_count}/${h.total_count} sent${h.failed_count?`, ${h.failed_count} failed`:''} · ${h.created_at}</div>
-      </div>`).join(''):'<div style="color:var(--ink4);font-size:12px">No broadcasts sent yet</div>'}
-    <div style="display:flex;justify-content:flex-end;margin-top:14px">
-      <button class="btn btn-ghost" onclick="closeInvModal()">Close</button>
-    </div>
-  </div>`;
-  modal.style.display='flex';
 }
 
 async function editClient(id){
@@ -3994,6 +3750,7 @@ async function _saveDe(){
   });
   if(!r)return;
   toast(`<i class="fas fa-check-circle" style="color:var(--emerald)"></i> Saved — ${r.inv_no}`,'var(--emerald)');
+  inqAfterSave('Bill',r,r.inv_no,nm,v('de-ph').value);
   showInvoiceModal(r);clearDe();renderDailyView();updateDash();
 }
 function clearDe(){
@@ -4600,6 +4357,7 @@ async function _saveBridal(type){
   const r=await apiCall('POST','/bridal',payload);
   if(!r)return;
   toast(`<i class="fas fa-gem" style="color:var(--violet)"></i> Booking saved — ${r.job_no}`,'var(--violet)');
+  inqAfterSave('Bridal',r,r.job_no,name,payload.phone);
   // Auto-add client to CRM with Bridal tag — only when no client has this
   // phone yet (the booking's advance may already have added them), so no
   // "already exists" error after a successful save.
@@ -6505,7 +6263,7 @@ async function updateDash(){
   s('d-walk',r.today_walkins||0);s('d-bridal',r.active_bridal||0);
   s('d-sp',`${r.staff_present||0}`);s('d-st',`of ${r.staff_total||0}`);
   s('d-ent',r.today_entries||0);dateDash();
-  updateDashSchedule();updateDashPaymentSplit();renderDashAtt();
+  updateDashSchedule();updateDashPaymentSplit();renderDashAtt();renderDashFollowUps();
 }
 async function updateDashSchedule(){
   const dl=v('dash-list');if(!dl)return;
@@ -6619,7 +6377,7 @@ async function updateRevKpis(){
   const r=await apiCall('GET','/revenue/stats');if(!r)return;
   const s=(id,val)=>{const e=v(id);if(e)e.textContent=val;};
   s('rv-today',fmt(r.today||0));s('rv-month',fmt(r.this_month||0));s('rv-year',fmt(r.this_year||0));
-  s('rv-cash',fmt(r.cash_month||0));s('rv-upi',fmt(r.upi_month||0));s('rv-pd',fmt(r.pending_dues||0));
+  s('rv-cash',fmt(r.cash_month||0));s('rv-upi',fmt(r.upi_month||0));s('rv-card',fmt(r.card_month||0));s('rv-pd',fmt(r.pending_dues||0));
   // Show bridal advance collected and total pipeline
   s('rv-adv',fmt(r.advance_paid_total||0));
   s('rv-brtotal',fmt(r.bridal_total_value||0));
@@ -6994,30 +6752,65 @@ async function renderRevYearly(){
 // ═══════════════════════════════════════════════════════════════
 // REPORTS
 // ═══════════════════════════════════════════════════════════════
+function rptMonth(){const e=v('rpt-month');if(e&&!e.value)e.value=tM();return (e&&e.value)||tM();}
+function rptMonthName(m){const [y,mo]=m.split('-').map(Number);return new Date(y,mo-1,1).toLocaleDateString('en-IN',{month:'short',year:'numeric'});}
+function rptSplitText(x){
+  // Cash + UPI + Card (+ old "Split" bills saved with no amounts) = the income above
+  let t=`Cash ${fmt(x.cash||0)} · UPI ${fmt(x.upi||0)} · Card ${fmt(x.card||0)}`;
+  if(Math.abs(x.unsplit||0)>=0.5)t+=` · Old split bills ${fmt(x.unsplit)}`;
+  return t;
+}
 async function updateReports(){
   if(_role!=='admin')return;
-  const r=await apiCall('GET','/reports/summary');if(!r)return;
+  const m=rptMonth();
+  const r=await apiCall('GET',`/reports/summary?month=${m}`);if(!r)return;
+  if(rptMonth()!==m)return;   // the month was changed again meanwhile
   const s=(id,val)=>{const e=v(id);if(e)e.textContent=val;};
-  // Income = bills only (bridal advances are already bills)
-  s('rpt-m',fmt(r.total_profit_month||r.monthly_revenue||0));
-  s('rpt-y',fmt(r.total_profit_year||r.yearly_revenue||0));
-  s('rpt-cl',r.total_clients||0);s('rpt-br',r.bridal_bookings||0);
-  s('rpt-st',r.staff_count||0);s('rpt-ent',r.total_entries||0);
-  renderSvcRevReport();renderStaffPerfReport();
+  // Income = bills only (bridal / appointment advances are already bills)
+  const im=r.income_month||{},iy=r.income_fy||{};
+  s('rpt-m',fmt(im.total||0));s('rpt-m-t',rptMonthName(m));s('rpt-m-split',rptSplitText(im));
+  s('rpt-y',fmt(iy.total||0));s('rpt-y-t',`${rptMonthName(r.fy_from.slice(0,7))} – ${rptMonthName(m)}`);s('rpt-y-split',rptSplitText(iy));
+  s('rpt-cl',r.clients_month||0);s('rpt-cl-t',rptMonthName(m));
+  const b=r.bridal||{},bc=k=>(b[k]||{}).count||0,bd=k=>(b[k]||{}).due||0;
+  s('rpt-br',bc('Active')+bc('Completed')+bc('Cancelled'));
+  s('rpt-br-split',`Active ${bc('Active')} · Completed ${bc('Completed')} · Cancelled ${bc('Cancelled')}`);
+  const due=bd('Active')+bd('Completed');
+  s('rpt-br-due',due?`Still due ${fmt(due)}`:'Nothing due');
+  s('rpt-st',r.staff_worked||0);s('rpt-st-t',`${rptMonthName(m)} · ${r.staff_count||0} active`);
+  s('rpt-ent',im.bills||0);
+  renderSvcRevReport(m);renderStaffPerfReport(m);renderClientReport(m);
 }
-async function renderSvcRevReport(){
-  const container=v('svcChart');if(!container)return;
-  const parent=container.parentElement;if(!parent)return;
-  const rows=await apiCall('GET','/reports/service-revenue');if(!rows)return;
-  if(!rows.length){parent.innerHTML='<div style="color:var(--ink4);font-size:12px;text-align:center;padding:20px">No service revenue data yet</div>';return;}
+async function renderSvcRevReport(m){
+  m=m||rptMonth();
+  const container=v('svcChart');
+  const parent=container?container.parentElement:v('svc-rev-box');if(!parent)return;
+  parent.id='svc-rev-box';
+  const rows=await apiCall('GET',`/reports/service-revenue?month=${m}`);if(!rows)return;
+  if(rptMonth()!==m)return;
+  if(!rows.length){parent.innerHTML=`<div style="color:var(--ink4);font-size:12px;text-align:center;padding:20px">No service revenue in ${rptMonthName(m)}</div>`;return;}
   const maxRev=rows[0]?.revenue||1;
   parent.style.height='auto';
-  parent.innerHTML=`<div style="overflow-y:auto;max-height:300px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:var(--surface);position:sticky;top:0"><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">#</th><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">Service</th><th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase">Count</th><th style="padding:8px 10px;text-align:right;font-size:10px;text-transform:uppercase">Revenue</th><th style="padding:8px 10px;font-size:10px">Bar</th></tr></thead><tbody>${rows.slice(0,20).map((r,i)=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;font-weight:600;color:${i<3?'var(--gold)':'var(--ink3)'}">${i+1}</td><td style="padding:7px 10px">${r.service_name}</td><td style="padding:7px 10px;text-align:center">${r.count||0}</td><td style="padding:7px 10px;text-align:right;font-weight:600">${fmt(r.revenue||0)}</td><td style="padding:7px 10px;min-width:80px"><div style="height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:${Math.round((r.revenue/maxRev)*100)}%;height:100%;background:var(--gold);border-radius:3px"></div></div></td></tr>`).join('')}</tbody></table></div>`;
+  parent.innerHTML=`<div style="font-size:10px;color:var(--ink3);margin-bottom:6px">${rptMonthName(m)} · after discount</div><div style="overflow-y:auto;max-height:300px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:var(--surface);position:sticky;top:0"><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">#</th><th style="padding:8px 10px;text-align:left;font-size:10px;text-transform:uppercase">Service</th><th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase">Count</th><th style="padding:8px 10px;text-align:right;font-size:10px;text-transform:uppercase">Revenue</th><th style="padding:8px 10px;font-size:10px">Bar</th></tr></thead><tbody>${rows.slice(0,20).map((r,i)=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;font-weight:600;color:${i<3?'var(--gold)':'var(--ink3)'}">${i+1}</td><td style="padding:7px 10px">${esc(r.service_name)}</td><td style="padding:7px 10px;text-align:center">${r.count||0}</td><td style="padding:7px 10px;text-align:right;font-weight:600">${fmt(r.revenue||0)}</td><td style="padding:7px 10px;min-width:80px"><div style="height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:${Math.max(0,Math.round((r.revenue/maxRev)*100))}%;height:100%;background:var(--gold);border-radius:3px"></div></div></td></tr>`).join('')}</tbody></table></div>`;
 }
-async function renderStaffPerfReport(){
+async function renderClientReport(m){
+  m=m||rptMonth();
+  const nt=v('rpt-nvr-tb'),tt=v('rpt-top-tb');if(!nt||!tt)return;
+  const r=await apiCall('GET',`/reports/clients?month=${m}`);if(!r)return;
+  if(rptMonth()!==m)return;
+  const n=r.new||{},rt=r.returning||{};
+  nt.innerHTML=`<tr><td><b>New</b><br><small style="color:var(--ink3)">first bill this month</small></td><td style="text-align:center">${n.clients||0}</td><td style="text-align:right">${fmt(n.spent||0)}</td></tr>
+  <tr><td><b>Returning</b><br><small style="color:var(--ink3)">billed before too</small></td><td style="text-align:center">${rt.clients||0}</td><td style="text-align:right">${fmt(rt.spent||0)}</td></tr>
+  <tr style="border-top:2px solid var(--border)"><td><b>Total</b></td><td style="text-align:center"><b>${(n.clients||0)+(rt.clients||0)}</b></td><td style="text-align:right"><b>${fmt((n.spent||0)+(rt.spent||0))}</b></td></tr>`;
+  const top=r.top||[];
+  tt.innerHTML=top.length?top.map((c,i)=>`<tr><td style="font-weight:600;color:${i<3?'var(--gold)':'var(--ink3)'}">${i+1}</td><td><b>${esc(c.name)}</b>${c.is_new?' <small style="color:var(--emerald)">new</small>':''}<br><small style="color:var(--ink3)">${esc(c.phone||'')}</small></td><td style="text-align:center">${c.visits||0}</td><td style="text-align:center">${c.bills||0}</td><td style="text-align:right;font-weight:600">${fmt(c.spent||0)}</td></tr>`).join('')
+    :`<tr><td colspan="5" style="color:var(--ink4);padding:12px;text-align:center">No bills in ${rptMonthName(m)}</td></tr>`;
+}
+async function renderStaffPerfReport(m){
+  m=m||rptMonth();
   const tb=v('perf-tb');if(!tb)return;
   // Same numbers as each staff card's month detail (server formula)
-  const rows=await apiCall('GET','/reports/staff-performance');if(!rows)return;
+  const rows=await apiCall('GET',`/reports/staff-performance?month=${m}`);if(!rows)return;
+  if(rptMonth()!==m)return;
   if(!rows.length){tb.innerHTML='<tr><td colspan="5" style="text-align:center;color:var(--ink4);padding:16px">No staff data</td></tr>';return;}
   tb.innerHTML=rows.map(s=>{
     const dp=s.present_days||0,halfDays=s.half_day_count||0;
@@ -7055,6 +6848,8 @@ async function loadAllNotifications(){
   let bridalCount=0,apptCount=0;
   try{bridalCount=await loadBridalNotifications()||0;}catch(e){}
   try{apptCount=await loadApptNotifications()||0;}catch(e){}
+  let inqCount=0;
+  try{inqCount=await loadInquiryNotifications()||0;}catch(e){}
 
   // Count total items in bell
   const list=v('notif-list');
@@ -7067,7 +6862,8 @@ async function loadAllNotifications(){
       const msgs=[];
       if(bridalCount>0) msgs.push(`💒 ${bridalCount} bridal booking${bridalCount>1?'s':''}`);
       if(apptCount>0) msgs.push(`📅 ${apptCount} appointment${apptCount>1?'s':''}`);
-      const memCount=total-bridalCount-apptCount;
+      if(inqCount>0) msgs.push(`📞 ${inqCount} inquir${inqCount>1?'ies':'y'} to follow up`);
+      const memCount=total-bridalCount-apptCount-inqCount;
       if(memCount>0) msgs.push(`👑 ${memCount} membership alert${memCount>1?'s':''}`);
       if(msgs.length){
         showNotifToast(msgs.join(' · '), total);
@@ -7265,14 +7061,131 @@ async function saveInquiry(){
     budget:parseFloat(v('inq-budget')?.value)||0,
     source:v('inq-source')?.value||'Walk-in',
     status:'New',
-    notes:v('inq-notes')?.value||''
+    notes:v('inq-notes')?.value||'',
+    follow_up:v('inq-follow')?.value||null
   });
   if(!r)return;
   toast('<i class="fas fa-check"></i> Inquiry saved!','var(--emerald)');
-  ['inq-name','inq-phone','inq-date','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
+  ['inq-name','inq-phone','inq-date','inq-follow','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
   const sf=v('inq-service');if(sf)sf.value='';
   v('inq-form').style.display='none';
   renderInquiries('');
+}
+
+const INQ_STATUSES=['New','Followed Up','Converted','Not Interested'];
+const INQ_LOST_REASONS=['Price','Date not free','Chose another salon','Other'];
+let _inqList=[];
+// "2026-12-24" -> "24 Dec"
+function dayMon(d){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(d||''));return m?`${parseInt(m[3])} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][parseInt(m[2])-1]}`:'';}
+function inqFollowChip(inq){
+  if(!inq.follow_up||!['New','Followed Up'].includes(inq.status))return '';
+  const due=inq.follow_up<=td();
+  return `<br><small style="color:${due?'var(--rose)':'var(--teal)'};font-weight:600"><i class="fas fa-bell"></i> Follow up ${inq.follow_up===td()?'today':dayMon(inq.follow_up)}</small>`;
+}
+function inqStatusInfo(inq){
+  const lines=[];
+  if(inq.last_contacted)lines.push(`Last contacted ${dayMon(inq.last_contacted)}`);
+  if(inq.status==='Not Interested'&&inq.lost_reason)lines.push(`Reason: ${esc(inq.lost_reason)}`);
+  if(inq.status==='Converted'&&inq.converted_to)lines.push(`→ ${esc(inq.converted_to.type)} ${esc(inq.converted_to.ref)}`);
+  return lines.length?`<div style="font-size:10px;color:var(--ink3);margin-top:3px">${lines.join('<br>')}</div>`:'';
+}
+function inqHistoryHtml(inq){
+  const h=inq.history||[];if(!h.length)return '';
+  return `<details style="margin-top:4px"><summary style="cursor:pointer;font-size:10px;color:var(--teal)">History (${h.length})</summary>${h.slice().reverse().map(x=>`<div style="font-size:10px">${esc(x.text)} ${dayMon(x.date)}</div>`).join('')}</details>`;
+}
+// Small chooser: resolves with the option clicked, or null when closed
+let _inqPickResolve=null;
+function inqPick(title,options){
+  return new Promise(res=>{
+    if(_inqPickResolve)_inqPickResolve(null);
+    _inqPickResolve=res;
+    v('inq-pick-title').textContent=title;
+    v('inq-pick-opts').innerHTML=options.map(o=>`<button class="btn btn-ghost" style="justify-content:center" onclick="inqPickDone(${jsq(o)})">${esc(o)}</button>`).join('');
+    v('inq-pick-modal').classList.add('show');
+  });
+}
+function inqPickDone(val){
+  v('inq-pick-modal').classList.remove('show');
+  const r=_inqPickResolve;_inqPickResolve=null;if(r)r(val);
+}
+// "Convert to booking": open the Bridal or Appointment form filled in; the
+// inquiry is marked Converted only after that booking has saved.
+let _inqConvert=null;
+async function convertInquiry(id){
+  const inq=_inqList.find(i=>i.id===id);if(!inq)return;
+  const kind=await inqPick(`Convert ${inq.name}'s inquiry to`,['Bridal','Appointment']);
+  if(!kind)return;
+  _inqConvert={id,kind,name:inq.name||'',phone:inq.phone||'',created:String(inq.created_at||'').substring(0,10)};
+  const ev=String(inq.event_date||'').substring(0,10);
+  if(kind==='Bridal'){
+    go(document.querySelector('.nb[data-sec="bridal"]'),'bridal');
+    const tab=document.querySelector(`.btab[onclick="bTab(this,'bride')"]`);if(tab)bTab(tab,'bride');
+    v('br-n').value=inq.name||'';v('br-ph').value=inq.phone||'';if(ev)v('br-wd').value=ev;
+    const nt=v('br-notes');if(nt&&inq.service&&!nt.value.trim())nt.value=`Inquiry: ${inq.service}`;
+    v('br-n')?.scrollIntoView({behavior:'smooth',block:'center'});
+  }else{
+    go(document.querySelector('.nb[data-sec="appt"]'),'appt');
+    v('a-name').value=inq.name||'';v('a-phone').value=inq.phone||'';v('a-date').value=ev||td();
+    const sel=v('a-svc');
+    if(sel&&inq.service){
+      if(![...sel.options].some(o=>o.value===inq.service)){const o=document.createElement('option');o.textContent=inq.service;sel.appendChild(o);}
+      sel.value=inq.service;
+    }
+    v('a-name')?.scrollIntoView({behavior:'smooth',block:'center'});
+  }
+  toast(`Fill in the rest and save — the inquiry becomes Converted once the ${kind==='Bridal'?'booking':'appointment'} is saved`,'var(--emerald)');
+}
+// After a bill / bridal booking / appointment saved: show the server's
+// "Inquiry from 22 Dec marked Converted" notes, and finish a "Convert to
+// booking" started from the Inquiry screen.
+async function inqAfterSave(kind,r,ref,name,phone){
+  const notes=(r&&r.inquiry_converted)||[];
+  const c=_inqConvert;
+  if(c&&c.kind===kind&&!notes.some(n=>n.id===c.id)){
+    _inqConvert=null;
+    const p10=x=>String(x||'').replace(/\D/g,'').slice(-10);
+    const same=(p10(phone)&&p10(phone)===p10(c.phone))||String(name||'').trim().toLowerCase()===c.name.trim().toLowerCase();
+    if(same||confirm(`Mark the inquiry from ${c.name} as Converted with this ${kind==='Bridal'?'booking':'appointment'}?`)){
+      const x=await apiCall('POST',`/inquiries/${c.id}/convert`,{type:kind,ref:String(ref)});
+      if(x&&x.note)notes.push(x);
+    }
+  }else if(c&&c.kind===kind)_inqConvert=null;
+  if(notes.length)setTimeout(()=>toast(`<i class="fas fa-user-check"></i> ${notes.map(n=>esc(n.note)).join('<br>')}`,'var(--emerald)'),2600);
+  if(notes.length&&v('sec-inquiry')?.classList.contains('on'))renderInquiries('');
+}
+async function renderDashFollowUps(){
+  const el=v('dash-fu-list');if(!el)return;
+  const rows=await apiCall('GET','/inquiries/follow-ups');
+  if(!rows){el.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:12px;text-align:center">Failed to load</div>';return;}
+  if(!rows.length){el.innerHTML='<div style="color:var(--ink4);font-size:12px;padding:12px;text-align:center">No inquiries to follow up today</div>';return;}
+  el.innerHTML=rows.map(i=>`<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
+    <div style="width:8px;height:8px;border-radius:50%;background:${i.overdue?'var(--rose)':'var(--emerald)'};flex-shrink:0"></div>
+    <div style="flex:1;min-width:0"><div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.name)}</div><div style="font-size:10px;color:var(--ink3)">${esc(i.service||'—')} · ${esc(i.phone||'—')}${i.last_contacted?` · last contacted ${dayMon(i.last_contacted)}`:''}</div></div>
+    <span style="font-size:10px;color:${i.overdue?'var(--rose)':'var(--emerald)'}">${i.overdue?'Was due '+dayMon(i.follow_up):'Today'}</span>
+  </div>`).join('')+`<div style="text-align:right;margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="go(document.querySelector('.nb[data-sec=&quot;inquiry&quot;]'),'inquiry')">Open Inquiry</button></div>`;
+}
+async function loadInquiryNotifications(){
+  const rows=await apiCall('GET','/inquiries/follow-ups');
+  if(!rows||!rows.length)return 0;
+  const list=v('notif-list');if(!list)return 0;
+  const pip=v('notif-pip');if(pip)pip.style.display='block';
+  rows.forEach(i=>{
+    const phoneClean=(i.phone||'').replace(/[^0-9]/g,'');
+    list.insertAdjacentHTML('beforeend',`
+      <div class="notif-item" style="border-left:3px solid var(--emerald);animation:notifSlideIn .3s ease">
+        <div class="notif-ico" style="background:#e8f5ee;font-size:16px">📞</div>
+        <div style="flex:1;min-width:0">
+          <div class="notif-text" style="font-weight:700;font-size:12px">${esc(i.name)}</div>
+          <div style="font-size:11px;color:var(--ink2);margin-top:2px">Inquiry: ${esc(i.service||'—')}</div>
+          <div style="font-size:10px;color:var(--ink3);margin-top:1px">📞 ${esc(i.phone||'—')}${i.last_contacted?` · last contacted ${dayMon(i.last_contacted)}`:''}</div>
+          <div style="color:${i.overdue?'var(--rose)':'var(--emerald)'};font-weight:700;font-size:11px;margin-top:2px">${i.overdue?'FOLLOW UP (was due '+dayMon(i.follow_up)+')':'FOLLOW UP TODAY'}</div>
+          <div style="display:flex;gap:5px;margin-top:5px">
+            ${phoneClean?`<a href="tel:${phoneClean}" style="background:var(--emerald);color:#fff;border:none;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:10px;font-weight:700;text-decoration:none">📞 Call Now</a>`:''}
+          </div>
+        </div>
+      </div>`);
+  });
+  return rows.length;
 }
 
 async function renderInquiries(search){
@@ -7281,27 +7194,33 @@ async function renderInquiries(search){
   const sf=v('inq-status-filter')?.value||'';
   let path='/inquiries?x=1';
   if(search)path+=`&search=${encodeURIComponent(search)}`;
-  if(sf)path+=`&status=${encodeURIComponent(sf)}`;
-  const list=await apiCall('GET',path);
-  if(!list){tb.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
-  if(!list.length){tb.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--ink4);padding:20px">No inquiries found</td></tr>';return;}
+  const all=await apiCall('GET',path);
+  if(!all){tb.innerHTML='<tr><td colspan="9" style="text-align:center;color:var(--rose);padding:16px">Failed to load</td></tr>';return;}
+  _inqList=all;
+  // Every inquiry is counted; Converted ones are only listed when "Converted" is chosen
+  const cnt={};all.forEach(i=>{cnt[i.status]=(cnt[i.status]||0)+1;});
+  const ce=v('inq-counts');
+  if(ce)ce.textContent=`${all.length} inquir${all.length===1?'y':'ies'}: `+INQ_STATUSES.map(st=>`${st} ${cnt[st]||0}`).join(' · ');
+  const list=sf?all.filter(i=>i.status===sf):all.filter(i=>i.status!=='Converted');
+  if(!list.length){tb.innerHTML=`<tr><td colspan="9" style="text-align:center;color:var(--ink4);padding:20px">No inquiries found${!sf&&cnt.Converted?' (Converted ones: choose "Converted" in the filter)':''}</td></tr>`;return;}
   const sc={'New':'var(--teal)','Followed Up':'var(--amber)','Converted':'var(--emerald)','Not Interested':'var(--rose)'};
   tb.innerHTML=list.map(inq=>{
     const created=String(inq.created_at||'').substring(0,10);
     const dateShow=String(inq.event_date||'').substring(0,10)||'—';
     return `<tr>
-    <td><b>${inq.name}</b><br><small style="color:var(--ink3)">${created}</small></td>
+    <td><b>${inq.name}</b><br><small style="color:var(--ink3)">${created}</small>${inqFollowChip(inq)}</td>
     <td>${inq.phone||'—'}</td><td>${inq.service||'—'}</td><td>${dateShow}</td>
     <td>${inq.budget?fmt(inq.budget):'—'}</td><td>${inq.source||'—'}</td>
     <td><select onchange="updateInqStatus(${inq.id},this.value)" style="border:1px solid var(--border);border-radius:5px;padding:3px 6px;font-size:11px;color:${sc[inq.status]||'var(--ink)'}">
       ${['New','Followed Up','Converted','Not Interested'].map(s=>`<option ${inq.status===s?'selected':''}>${s}</option>`).join('')}
-    </select></td>
-    <td style="max-width:120px;font-size:11px;color:var(--ink3)">${inq.notes||'—'}</td>
+    </select>${inqStatusInfo(inq)}</td>
+    <td style="max-width:120px;font-size:11px;color:var(--ink3)">${inq.notes||'—'}${inqHistoryHtml(inq)}</td>
     <td style="white-space:nowrap">
       <button onclick="sendInquiryWa(${inq.id},${jsq(inq.phone||'')},${jsq(inq.name)})" style="background:none;border:none;cursor:pointer;font-size:16px" title="Send WhatsApp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#128C7E"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></button>
       <div style="position:relative;display:inline-block">
         <button onclick="toggleRowMenu('inq-menu-${inq.id}')" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:13px;font-weight:700;color:var(--ink3)">⋮</button>
         <div id="inq-menu-${inq.id}" class="row-dropdown-menu" style="display:none;position:absolute;right:0;top:110%;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:99;min-width:150px;overflow:hidden">
+          ${inq.status!=='Converted'?`<div onclick="convertInquiry(${inq.id});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-calendar-plus" style="width:14px;color:var(--emerald)"></i> Convert to booking</div>`:''}
           <div onclick="sendInquiryBooklet(${inq.id},${jsq(inq.name)});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-file-pdf" style="width:14px;color:var(--amber)"></i> Send Booklet</div>
           <div onclick="editInquiry(${inq.id});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-edit" style="width:14px;color:var(--teal)"></i> Edit</div>
           <div onclick="deleteInquiry(${inq.id},${jsq(inq.name)});toggleRowMenu('inq-menu-${inq.id}')" style="padding:9px 14px;cursor:pointer;font-size:11px;display:flex;align-items:center;gap:8px;color:var(--rose)" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><i class="fas fa-trash" style="width:14px"></i> Delete</div>
@@ -7313,7 +7232,13 @@ async function renderInquiries(search){
 }
 
 async function updateInqStatus(id,status){
-  await apiCall('PUT',`/inquiries/${id}`,{status});
+  const body={status};
+  if(status==='Not Interested'){
+    const reason=await inqPick('Why is the client not interested?',INQ_LOST_REASONS);
+    if(!reason){renderInquiries('');return;}   // nothing chosen: no change
+    body.lost_reason=reason;
+  }
+  await apiCall('PUT',`/inquiries/${id}`,body);
   renderInquiries('');
 }
 
@@ -7333,6 +7258,7 @@ async function editInquiry(id){
   v('inq-budget').value=inq.budget||'';
   v('inq-source').value=inq.source||'Walk-in';
   v('inq-notes').value=inq.notes||'';
+  v('inq-follow').value=inq.follow_up||'';
   v('inq-form').style.display='block';
   // Change save to update
   const btn=document.querySelector('#inq-form .btn-emerald');
@@ -7343,8 +7269,10 @@ async function editInquiry(id){
 async function updateInquiry(id){
   const name=v('inq-name')?.value.trim();
   if(!name){toast('Enter name','var(--rose)');return;}
+  const phone=v('inq-phone')?.value.trim();
+  if(!phone){toast('Enter phone number','var(--rose)');return;}
   const r=await apiCall('PUT',`/inquiries/${id}`,{
-    name,phone:v('inq-phone')?.value||'',
+    name,phone,follow_up:v('inq-follow')?.value||'',
     service:v('inq-service')?.value||'',
     date:v('inq-date')?.value||null,
     budget:parseFloat(v('inq-budget')?.value)||0,
@@ -7353,7 +7281,7 @@ async function updateInquiry(id){
   });
   if(!r)return;
   toast('Inquiry updated','var(--teal)');
-  ['inq-name','inq-phone','inq-date','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
+  ['inq-name','inq-phone','inq-date','inq-follow','inq-budget','inq-notes'].forEach(id=>{const el=v(id);if(el)el.value='';});
   v('inq-form').style.display='none';
   const btn=document.querySelector('#inq-form .btn-emerald');
   if(btn){btn.textContent='Save Inquiry';btn.setAttribute('onclick','saveInquiry()');}
@@ -7367,7 +7295,7 @@ async function sendInquiryWa(id,phone,name){
   if(!phone){toast('No phone number for this inquiry','var(--rose)');return;}
   const r=await apiCall('POST',`/inquiries/${id}/whatsapp`);
   if(!r)return;
-  if(r.success)toast('<i class="fas fa-check"></i> WhatsApp sent to '+name,'var(--emerald)');
+  if(r.success){toast('<i class="fas fa-check"></i> WhatsApp sent to '+name,'var(--emerald)');renderInquiries('');}
   else toast('WhatsApp send failed: '+(r.error||'Unknown error'),'var(--rose)');
 }
 
@@ -7400,7 +7328,7 @@ async function sendInquiryBooklet(id,name){
   // public URL) — code-complete now, confirm once the domain is set up.
   const r=await apiCall('POST',`/inquiries/${id}/whatsapp/booklet`);
   if(!r)return;
-  if(r.success)toast('<i class="fas fa-check"></i> Booklet sent to '+name,'var(--emerald)');
+  if(r.success){toast('<i class="fas fa-check"></i> Booklet sent to '+name,'var(--emerald)');renderInquiries('');}
   else toast('Booklet send failed: '+(r.error||'Unknown error'),'var(--rose)');
 }
 

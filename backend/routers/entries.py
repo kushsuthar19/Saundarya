@@ -16,6 +16,7 @@ from backend.core.security import get_current_user
 from backend.schemas.schemas import DailyEntryCreate, DailyEntryOut
 from backend.services.pdf_service import generate_daily_invoice, generate_daily_batch_pdf
 from backend.services.whatsapp_service import send_whatsapp_message, build_daily_invoice_message, send_whatsapp_template
+from backend.services.inquiry_meta import auto_convert as auto_convert_inquiries
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/entries", tags=["entries"])
@@ -198,7 +199,11 @@ async def create_entry(
             net, data.entry_date, client_id, entry_id, pts_to_add,
         )
 
-    return await _get_entry_with_items(entry_id, cursor)
+    entry = await _get_entry_with_items(entry_id, cursor)
+    # The bill is saved: an open inquiry with this phone becomes Converted
+    entry["inquiry_converted"] = await auto_convert_inquiries(
+        db, data.phone, "Bill", entry["inv_no"], int(current_user["id"]))
+    return entry
 
 
 APPT_ADV_LINE = "Less: appointment advance (Appt: "   # + "<id>)"

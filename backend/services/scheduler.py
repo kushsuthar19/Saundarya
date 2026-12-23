@@ -28,13 +28,19 @@ import logging
 import os
 import sys
 import tempfile
+from datetime import timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from backend.core.config import settings
 from backend.core.database import get_connection
 from backend.core.ist import today_ist, now_ist, ist_day_utc_bounds
-from backend.services.whatsapp_service import send_whatsapp_template
+from backend.services.whatsapp_service import send_whatsapp_template, TEMPLATE_CAMPAIGNS
+
+# The appointment reminder's campaign, added to the shared template list
+# here (whatsapp_service.py itself is left as it is).
+APPT_REMINDER_KEY = "appt_reminder"
+TEMPLATE_CAMPAIGNS.setdefault(APPT_REMINDER_KEY, settings.AISENSY_CAMPAIGN_APPT_REMINDER)
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +232,64 @@ async def run_membership_expiry_job():
             logger.info(f"Membership expiry job: {sent} sent, {len(rows)} candidate(s) checked.")
     except Exception as e:
         logger.error(f"Membership expiry job failed: {e}")
+    # Same morning run: tomorrow's appointment reminders (own error handling)
+    await run_appt_reminder_job()
+
+
+def _time_12h(t) -> str:
+    """'14:30' -> '2:30 PM'; anything else is shown as it was typed."""
+    t = (t or "").strip()
+    try:
+        hh, mm = t.split(":")[:2]
+        h, m = int(hh), int(mm[:2])
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            raise ValueError
+        return f"{(h % 12) or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
+    except (ValueError, IndexError):
+        return t or "your booked time"
+
+
+async def run_appt_reminder_job():
+    """WhatsApp reminder the day before: Confirmed appointments for tomorrow
+    (India date) that have a phone. Once per appointment: skipped when
+    wa_log already has a sent 'appt_reminder' for that appointment id.
+    Params: {{1}} name, {{2}} date (24 Dec 2026), {{3}} time, {{4}} service."""
+    if not settings.AISENSY_CAMPAIGN_APPT_REMINDER:
+        logger.info("Appointment reminder: AISENSY_CAMPAIGN_APPT_REMINDER is not set, nothing sent.")
+        return
+    try:
+        async with get_connection() as db:
+            cursor = db.cursor()
+            tomorrow = today_ist() + timedelta(days=1)
+            await cursor.execute(
+                """SELECT a.id, a.client_name, a.phone, a.appt_time, a.service
+                   FROM appointments a
+                   WHERE a.status = 'Confirmed'
+                     AND a.phone IS NOT NULL
+                     AND TRUNC(a.appt_date) = :tomorrow
+                     AND NOT EXISTS (SELECT 1 FROM wa_log w
+                                     WHERE w.template_key = :tkey AND w.ref_id = a.id AND w.status = 'sent')
+                   ORDER BY a.appt_time, a.id""",
+                {"tomorrow": tomorrow, "tkey": APPT_REMINDER_KEY}
+            )
+            rows = await cursor.fetchall()
+            day_text = f"{tomorrow.day} {tomorrow.strftime('%b %Y')}"
+            sent = 0
+            for appt_id, name, phone, appt_time, service in rows:
+                if not (phone or "").strip():
+                    continue
+                result = await send_whatsapp_template(
+                    db, phone, APPT_REMINDER_KEY,
+                    [name or "there", day_text, _time_12h(appt_time), service or "your appointment"],
+                    ref_id=appt_id, user_name=name or "",
+                )
+                if result.get("success"):
+                    sent += 1
+                else:
+                    logger.warning(f"Appointment reminder send failed for appointment {appt_id}: {result.get('error')}")
+            logger.info(f"Appointment reminder job: {sent} sent, {len(rows)} appointment(s) for {tomorrow} checked.")
+    except Exception as e:
+        logger.error(f"Appointment reminder job failed: {e}")
 
 
 async def run_auto_day_off_job():

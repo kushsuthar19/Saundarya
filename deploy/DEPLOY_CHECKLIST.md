@@ -38,6 +38,12 @@ Put the **current** section passwords in these, so nothing changes for
 staff. Once the owner saves a new one under Change Passwords, it's stored
 bcrypt-hashed in `SYSTEM_CONFIG` and takes priority over `.env`.
 
+## New in Part 4
+
+| Setting | What it is | If it is missing |
+|---|---|---|
+| `AISENSY_CAMPAIGN_APPT_REMINDER` | AiSensy campaign name of the approved appointment-reminder template (sent the day before, by the 09:05 morning job) | No reminder is sent. The morning job logs one line: `Appointment reminder: AISENSY_CAMPAIGN_APPT_REMINDER is not set, nothing sent.` |
+
 ## Before any deploy: tests that must pass
 
 ### Part 3B bridal database tests
@@ -87,6 +93,19 @@ salon hours). Scripts and how to run them: `tests/db_part3d/README.md`.
   includes the 3-way check: for every staff member, for November and
   December, Salary table = staff card = Staff Performance (show the table).
 - `salary3d_offline.py` and `ui3d_offline.py` must print `RESULT: ALL PASS`.
+
+### Part 4 Broadcast removal, reports, inquiry, reminder tests (still pending)
+
+Part 4 ("Part 4: remove Broadcast, reports, inquiry") was also committed
+**without** its database tests (test database unreachable at the time; the
+checks that don't need the database passed). They **must run and pass** in
+the final full test before deploy. Same rules. Scripts and how to run them:
+`tests/db_part4/README.md`.
+
+- `part4_test.py after` must print `RESULT: ALL PASS` (exit code 0).
+- `logic4_offline.py` and `ui4_offline.py` must print `RESULT: ALL PASS`.
+- Run `part4_test.py` outside 00:00–05:30 IST (it compares with the
+  computer's own date for "today" and "tomorrow").
 
 ## After deploy, check the log
 
