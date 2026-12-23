@@ -1029,7 +1029,7 @@ async def _reverse_beauty_points(cursor, client_id, inv_no):
         return
     try:
         await cursor.execute(
-            """DELETE FROM beauty_points_log
+            """DELETE /*+ DISABLE_PARALLEL_DML */ FROM beauty_points_log
                WHERE notes=:1
                  AND membership_id IN (SELECT id FROM memberships WHERE client_id=:2)""",
             ['Service: ' + str(inv_no), client_id]
@@ -1047,11 +1047,72 @@ async def _reverse_beauty_points(cursor, client_id, inv_no):
         sync_row = await cursor.fetchone()
         if sync_row:
             await cursor.execute(
-                "UPDATE memberships SET beauty_points=:1, lifetime_points=:2 WHERE id=:3",
+                "UPDATE /*+ DISABLE_PARALLEL_DML */ memberships SET beauty_points=:1, lifetime_points=:2 WHERE id=:3",
                 [max(0, int(sync_row[1] or 0)), int(sync_row[2] or 0), sync_row[0]]
             )
     except Exception:
         pass  # non-member or table not ready — don't fail the delete over this
+
+
+# ── Bridal money helpers (Part 3B) ─────────────────────────
+# A bridal payment = the booking's paid figure + its Daily Entry bill
+# (BR-ADV / BR-DUE / BR-ADJ) + its payment-history row, all written in the
+# caller's ONE transaction. Bridal payments earn no beauty points (owner),
+# and each one adds to the client's total spent. The payment row's notes
+# carry SPENT_MARK + the bill's inv_no, so deleting the booking takes off
+# exactly what was added (older payments never added anything).
+SPENT_MARK = "[in total spent]"
+
+
+async def _bridal_client(cursor, client_name, phone):
+    """Client for a bridal bill: matched on the last 10 phone digits, else
+    created (source 'Bridal'), exactly as before."""
+    if phone:
+        await cursor.execute(
+            """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
+                                             SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
+            [phone]
+        )
+        row = await cursor.fetchone()
+        if row:
+            return row[0]
+    await cursor.execute(
+        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO clients (name,phone,source,client_type,visit_count,total_spent)
+           VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
+        [client_name, phone, cursor.var(oracledb.NUMBER)]
+    )
+    return int(cursor.bindvars[-1].getvalue()[0])
+
+
+async def _bridal_bill(cursor, inv_no, cl_id, client_label, phone, entry_date, visit_type,
+                       services, amount, pay_method, remarks, user_id):
+    """The Daily Entry bill for a bridal payment, plus the client's total spent."""
+    await cursor.execute(
+        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO daily_entries
+           (inv_no,client_id,client_name,phone,entry_date,visit_type,
+            services,gross_total,discount,net_total,pay_method,remarks,created_by)
+           VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7,:8,0,:9,:10,:11,:12)""",
+        [inv_no, cl_id, client_label, phone, entry_date, visit_type,
+         services, amount, amount, pay_method, remarks, user_id]
+    )
+    if cl_id and amount:
+        await cursor.execute(
+            """UPDATE /*+ DISABLE_PARALLEL_DML */ clients
+               SET total_spent = GREATEST(0, NVL(total_spent,0) + :1), updated_at = SYSTIMESTAMP
+               WHERE id = :2""",
+            [amount, cl_id]
+        )
+
+
+async def _bridal_payment_row(cursor, booking_id, payment_type, amount, pay_method,
+                              payment_date, notes, inv_no, user_id):
+    await cursor.execute(
+        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_payments
+               (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
+           VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7)""",
+        [booking_id, payment_type, amount, pay_method, payment_date,
+         f"{notes} · {inv_no} {SPENT_MARK}", user_id]
+    )
 
 
 async def _get_bridal(booking_id: int, cursor) -> dict:
@@ -1272,6 +1333,7 @@ async def _build_bridal_date_digest(fn_date_str: str, cursor) -> dict:
            FROM bridal_functions bf
            JOIN bridal_bookings bb ON bb.id = bf.booking_id
            WHERE bf.fn_date = TO_DATE(:1,'YYYY-MM-DD')
+             AND NVL(bb.status,'Active') <> 'Cancelled'
            ORDER BY bb.id, bf.id""",
         [fn_date_str]
     )
@@ -1548,141 +1610,100 @@ async def create_bridal(
     wd = str(data.wedding_date) if data.wedding_date else None
     bd = str(data.booking_date) if data.booking_date else today_ist().strftime('%Y-%m-%d')
 
+    # Booking, functions, the advance bill (BR-ADV), the client's total spent
+    # and the payment-history row are saved in ONE transaction: if any part
+    # fails nothing is saved and the screen gets an error.
     try:
-        await cursor.execute(
-            """INSERT INTO bridal_bookings
-               (job_no, booking_type, client_name, phone, booking_date, wedding_date, venue,
-                travel_address, reference, package_name, pkg_amount, transport, discount, advance_paid,
-                balance_due, notes, created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),TO_DATE(:6,'YYYY-MM-DD'),:7,:8,:9,:10,
-                       :11,:12,:13,:14,:15,:16,:17)
-               RETURNING id INTO :18""",
-            [job_no, data.booking_type, data.client_name, data.phone, bd, wd,
-             data.venue, data.travel_address, data.reference, data.package_name,
-             data.pkg_amount, data.transport, data.discount, data.advance_paid,
-             balance, data.notes, int(current_user["id"]),
-             cursor.var(oracledb.NUMBER)]
-        )
-    except oracledb.DatabaseError:
-        # booking_date column not migrated yet on this DB — fall back gracefully
-        await cursor.execute(
-            """INSERT INTO bridal_bookings
-               (job_no, booking_type, client_name, phone, wedding_date, venue, reference,
-                package_name, pkg_amount, transport, discount, advance_paid, balance_due,
-                notes, created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7,:8,:9,:10,:11,:12,:13,:14,:15)
-               RETURNING id INTO :16""",
-            [job_no, data.booking_type, data.client_name, data.phone, wd,
-             data.venue, data.reference, data.package_name,
-             data.pkg_amount, data.transport, data.discount, data.advance_paid,
-             balance, data.notes, int(current_user["id"]),
-             cursor.var(oracledb.NUMBER)]
-        )
-    new_id = int(cursor.bindvars[-1].getvalue()[0])
-
-    for fn in data.functions:
-        fnd = str(fn.fn_date) if fn.fn_date else None
         try:
             await cursor.execute(
-                """INSERT INTO bridal_functions
-                   (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                    pkg_detail, artist_id, artist_name, addon_item, addon_amount)
-                   VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
-                [new_id, fn.function_name, fnd, fn.fn_time or None,
-                 fn.person_count or None, fn.person_name or None, fn.pkg_detail or None,
-                 fn.artist_id, fn.artist_name or None, fn.addon_item or None, fn.addon_amount or 0]
+                """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_bookings
+                   (job_no, booking_type, client_name, phone, booking_date, wedding_date, venue,
+                    travel_address, reference, package_name, pkg_amount, transport, discount, advance_paid,
+                    balance_due, notes, created_by)
+                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),TO_DATE(:6,'YYYY-MM-DD'),:7,:8,:9,:10,
+                           :11,:12,:13,:14,:15,:16,:17)
+                   RETURNING id INTO :18""",
+                [job_no, data.booking_type, data.client_name, data.phone, bd, wd,
+                 data.venue, data.travel_address, data.reference, data.package_name,
+                 data.pkg_amount, data.transport, data.discount, data.advance_paid,
+                 balance, data.notes, int(current_user["id"]),
+                 cursor.var(oracledb.NUMBER)]
             )
         except oracledb.DatabaseError:
+            # booking_date column not migrated yet on this DB — fall back gracefully
+            await cursor.execute(
+                """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_bookings
+                   (job_no, booking_type, client_name, phone, wedding_date, venue, reference,
+                    package_name, pkg_amount, transport, discount, advance_paid, balance_due,
+                    notes, created_by)
+                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7,:8,:9,:10,:11,:12,:13,:14,:15)
+                   RETURNING id INTO :16""",
+                [job_no, data.booking_type, data.client_name, data.phone, wd,
+                 data.venue, data.reference, data.package_name,
+                 data.pkg_amount, data.transport, data.discount, data.advance_paid,
+                 balance, data.notes, int(current_user["id"]),
+                 cursor.var(oracledb.NUMBER)]
+            )
+        new_id = int(cursor.bindvars[-1].getvalue()[0])
+
+        for fn in data.functions:
+            fnd = str(fn.fn_date) if fn.fn_date else None
             try:
-                # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
                 await cursor.execute(
-                    """INSERT INTO bridal_functions
+                    """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
                        (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                        pkg_detail, artist_id, artist_name)
-                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                        pkg_detail, artist_id, artist_name, addon_item, addon_amount)
+                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
                     [new_id, fn.function_name, fnd, fn.fn_time or None,
                      fn.person_count or None, fn.person_name or None, fn.pkg_detail or None,
-                     fn.artist_id, fn.artist_name or None]
+                     fn.artist_id, fn.artist_name or None, fn.addon_item or None, fn.addon_amount or 0]
                 )
             except oracledb.DatabaseError:
-                # person_name column not migrated yet either — fall back further
-                await cursor.execute(
-                    """INSERT INTO bridal_functions
-                       (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
-                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
-                    [new_id, fn.function_name, fnd, fn.fn_time or None,
-                     fn.person_count or None, fn.pkg_detail or None,
-                     fn.artist_id, fn.artist_name or None]
-                )
+                try:
+                    # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
+                    await cursor.execute(
+                        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                           (booking_id, function_name, fn_date, fn_time, person_count, person_name,
+                            pkg_detail, artist_id, artist_name)
+                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                        [new_id, fn.function_name, fnd, fn.fn_time or None,
+                         fn.person_count or None, fn.person_name or None, fn.pkg_detail or None,
+                         fn.artist_id, fn.artist_name or None]
+                    )
+                except oracledb.DatabaseError:
+                    # person_name column not migrated yet either — fall back further
+                    await cursor.execute(
+                        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                           (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
+                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
+                        [new_id, fn.function_name, fnd, fn.fn_time or None,
+                         fn.person_count or None, fn.pkg_detail or None,
+                         fn.artist_id, fn.artist_name or None]
+                    )
 
-    await db.commit()
-
-    # Auto-create Daily Entry for advance payment if advance > 0
-    if data.advance_paid and float(data.advance_paid) > 0:
-        try:
-            from datetime import date as _date
-            import oracledb as _oracledb
-            # Use booking_date if provided, else today
+        # Advance paid at booking -> Daily Entry bill BR-ADV-<id>, dated the
+        # booking date (as before). No beauty points on bridal payments.
+        if data.advance_paid and float(data.advance_paid) > 0:
             booking_dt = data.booking_date
             entry_date_str = booking_dt.strftime('%Y-%m-%d') if booking_dt else today_ist().strftime('%Y-%m-%d')
             btype = data.booking_type or 'Bride'
-            client_label = f"{data.client_name} (Bridal Advance - {btype})"
             adv_inv = f"BR-ADV-{new_id}"
             pay_m = data.advance_pay_method or 'Cash'
-
-            # Get or create client — match on last 10 digits so phone
-            # formatting differences don't fragment this into a duplicate client.
-            cl_id = None
-            if data.phone:
-                await cursor.execute(
-                    """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
-                                                     SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
-                    [data.phone]
-                )
-                cl_row = await cursor.fetchone()
-                if cl_row:
-                    cl_id = cl_row[0]
-            if not cl_id:
-                await cursor.execute(
-                    """INSERT INTO clients (name,phone,source,client_type,visit_count,total_spent)
-                       VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
-                    [data.client_name, data.phone, cursor.var(_oracledb.NUMBER)]
-                )
-                cl_id = int(cursor.bindvars[-1].getvalue()[0])
-
             adv_amount = float(data.advance_paid)
-            await cursor.execute(
-                """INSERT INTO daily_entries
-                   (inv_no,client_id,client_name,phone,entry_date,visit_type,
-                    services,gross_total,discount,net_total,pay_method,remarks,created_by)
-                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),'Bridal Advance',
-                           :6,:7,0,:8,:9,:10,:11)
-                   RETURNING id INTO :12""",
-                [adv_inv, cl_id, client_label, data.phone, entry_date_str,
-                 f"Bridal Advance - {btype} (Job: {new_id})",
-                 adv_amount, adv_amount, pay_m,
-                 f"Bridal advance for booking #{new_id}",
-                 int(current_user["id"]),
-                 cursor.var(_oracledb.NUMBER)]
-            )
-            await db.commit()
-            await _credit_beauty_points(cursor, cl_id, adv_inv, adv_amount)
-            await db.commit()
-
-            # Log this as the booking's "Advance" payment so the invoice can
-            # show exactly when the advance was paid.
-            try:
-                await cursor.execute(
-                    """INSERT INTO bridal_payments
-                           (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
-                       VALUES (:1,'Advance',:2,:3,TO_DATE(:4,'YYYY-MM-DD'),'Advance paid at booking',:5)""",
-                    [new_id, adv_amount, pay_m, entry_date_str, int(current_user["id"])]
-                )
-                await db.commit()
-            except Exception:
-                pass  # bridal_payments table not migrated yet — degrade gracefully
-        except Exception as _e:
-            pass  # Don't fail bridal save if daily entry fails
+            cl_id = await _bridal_client(cursor, data.client_name, data.phone)
+            await _bridal_bill(cursor, adv_inv, cl_id, f"{data.client_name} (Bridal Advance - {btype})", data.phone,
+                               entry_date_str, 'Bridal Advance', f"Bridal Advance - {btype} (Job: {new_id})",
+                               adv_amount, pay_m, f"Bridal advance for booking #{new_id}", int(current_user["id"]))
+            await _bridal_payment_row(cursor, new_id, 'Advance', adv_amount, pay_m, entry_date_str,
+                                      'Advance paid at booking', adv_inv, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Bridal booking save failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the booking. Nothing was saved. Please try again.")
 
     # ── WhatsApp: auto-send booking confirmation ────────────────────────
     # One template per booking_type — never more than one of the three
@@ -1924,237 +1945,198 @@ async def edit_bridal(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
-    # Fetch current values first so we can tell if the advance amount is
-    # being increased by this edit (vs. just re-saving the same number).
-    prev_booking_date = None
+    # The whole edit is ONE transaction (functions, booking, moved advance
+    # date, advance adjustment bill): if any part fails nothing is changed.
     try:
-        await cursor.execute(
-            "SELECT client_name, phone, advance_paid, booking_type, booking_date FROM bridal_bookings WHERE id=:1",
-            [booking_id]
-        )
-        prev_row = await cursor.fetchone()
-        if not prev_row:
-            raise HTTPException(404, "Bridal booking not found")
-        prev_client_name, prev_phone, prev_advance, prev_type, prev_booking_date = prev_row
-    except oracledb.DatabaseError:
-        # booking_date column not migrated yet on this DB — fall back gracefully
-        await cursor.execute(
-            "SELECT client_name, phone, advance_paid, booking_type FROM bridal_bookings WHERE id=:1",
-            [booking_id]
-        )
-        prev_row = await cursor.fetchone()
-        if not prev_row:
-            raise HTTPException(404, "Bridal booking not found")
-        prev_client_name, prev_phone, prev_advance, prev_type = prev_row
-    prev_advance = float(prev_advance or 0)
+        # Fetch current values first so we can tell if the advance amount is
+        # being changed by this edit (vs. just re-saving the same number).
+        prev_booking_date = None
+        try:
+            await cursor.execute(
+                "SELECT client_name, phone, advance_paid, booking_type, booking_date FROM bridal_bookings WHERE id=:1 FOR UPDATE",
+                [booking_id]
+            )
+            prev_row = await cursor.fetchone()
+            if not prev_row:
+                raise HTTPException(404, "Bridal booking not found")
+            prev_client_name, prev_phone, prev_advance, prev_type, prev_booking_date = prev_row
+        except oracledb.DatabaseError:
+            # booking_date column not migrated yet on this DB — fall back gracefully
+            await cursor.execute(
+                "SELECT client_name, phone, advance_paid, booking_type FROM bridal_bookings WHERE id=:1 FOR UPDATE",
+                [booking_id]
+            )
+            prev_row = await cursor.fetchone()
+            if not prev_row:
+                raise HTTPException(404, "Bridal booking not found")
+            prev_client_name, prev_phone, prev_advance, prev_type = prev_row
+        prev_advance = float(prev_advance or 0)
+        # Advance not sent by the screen -> keep the saved value (was taken as 0)
+        if data.get('advance_paid') in (None, ''):
+            data.pop('advance_paid', None)
 
-    allowed = ['client_name','phone','booking_date','wedding_date','venue','travel_address','reference',
-               'package_name','pkg_amount','transport','discount',
-               'advance_paid','status','notes']
+        allowed = ['client_name','phone','booking_date','wedding_date','venue','travel_address','reference',
+                   'package_name','pkg_amount','transport','discount',
+                   'advance_paid','status','notes']
 
-    def _build_fields(include_booking_date: bool):
-        fields, values = [], []
-        for k, v2 in data.items():
-            if k == 'booking_date' and not include_booking_date:
-                continue
-            if k in allowed:
-                if k in ('wedding_date', 'booking_date') and v2:
-                    fields.append(f"{k}=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
-                else:
-                    fields.append(f"{k}=:{len(values)+1}")
-                values.append(v2)
-        return fields, values
+        def _build_fields(include_booking_date: bool):
+            fields, values = [], []
+            for k, v2 in data.items():
+                if k == 'booking_date' and not include_booking_date:
+                    continue
+                if k in allowed:
+                    if k in ('wedding_date', 'booking_date') and v2:
+                        fields.append(f"{k}=TO_DATE(:{len(values)+1},'YYYY-MM-DD')")
+                    else:
+                        fields.append(f"{k}=:{len(values)+1}")
+                    values.append(v2)
+            return fields, values
 
-    fields, values = _build_fields(True)
-    if not fields and 'functions' not in data:
-        return {"error": "No valid fields"}
+        fields, values = _build_fields(True)
+        if not fields and 'functions' not in data:
+            return {"error": "No valid fields"}
 
-    # Replace the Function Schedule + Add-ons if a "functions" list was
-    # submitted — full edit support (previously only the top-level booking
-    # fields like name/amount/dates could be changed after creation, never
-    # the per-function schedule or add-ons).
-    if isinstance(data.get('functions'), list):
-        await cursor.execute("DELETE FROM bridal_functions WHERE booking_id=:1", [booking_id])
-        for fn in data['functions']:
-            fname = (fn.get('function_name') or '').strip()
-            if not fname:
-                continue
-            fnd = fn.get('fn_date') or None
-            try:
-                await cursor.execute(
-                    """INSERT INTO bridal_functions
-                       (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                        pkg_detail, artist_id, artist_name, addon_item, addon_amount)
-                       VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
-                    [booking_id, fname, fnd, fn.get('fn_time') or None,
-                     fn.get('person_count') or None, fn.get('person_name') or None,
-                     fn.get('pkg_detail') or None, fn.get('artist_id') or None,
-                     fn.get('artist_name') or None, fn.get('addon_item') or None,
-                     fn.get('addon_amount') or 0]
-                )
-            except oracledb.DatabaseError:
+        # Replace the Function Schedule + Add-ons if a "functions" list was
+        # submitted — full edit support.
+        if isinstance(data.get('functions'), list):
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_functions WHERE booking_id=:1", [booking_id])
+            for fn in data['functions']:
+                fname = (fn.get('function_name') or '').strip()
+                if not fname:
+                    continue
+                fnd = fn.get('fn_date') or None
                 try:
-                    # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
                     await cursor.execute(
-                        """INSERT INTO bridal_functions
+                        """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
                            (booking_id, function_name, fn_date, fn_time, person_count, person_name,
-                            pkg_detail, artist_id, artist_name)
-                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                            pkg_detail, artist_id, artist_name, addon_item, addon_amount)
+                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9,:10,:11)""",
                         [booking_id, fname, fnd, fn.get('fn_time') or None,
                          fn.get('person_count') or None, fn.get('person_name') or None,
                          fn.get('pkg_detail') or None, fn.get('artist_id') or None,
-                         fn.get('artist_name') or None]
+                         fn.get('artist_name') or None, fn.get('addon_item') or None,
+                         fn.get('addon_amount') or 0]
                     )
                 except oracledb.DatabaseError:
-                    # person_name column not migrated yet either — fall back further
-                    await cursor.execute(
-                        """INSERT INTO bridal_functions
-                           (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
-                           VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
-                        [booking_id, fname, fnd, fn.get('fn_time') or None,
-                         fn.get('person_count') or None, fn.get('pkg_detail') or None,
-                         fn.get('artist_id') or None, fn.get('artist_name') or None]
-                    )
-        await db.commit()
+                    try:
+                        # addon_item/addon_amount not migrated yet on this DB — fall back gracefully
+                        await cursor.execute(
+                            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                               (booking_id, function_name, fn_date, fn_time, person_count, person_name,
+                                pkg_detail, artist_id, artist_name)
+                               VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8,:9)""",
+                            [booking_id, fname, fnd, fn.get('fn_time') or None,
+                             fn.get('person_count') or None, fn.get('person_name') or None,
+                             fn.get('pkg_detail') or None, fn.get('artist_id') or None,
+                             fn.get('artist_name') or None]
+                        )
+                    except oracledb.DatabaseError:
+                        # person_name column not migrated yet either — fall back further
+                        await cursor.execute(
+                            """INSERT /*+ DISABLE_PARALLEL_DML */ INTO bridal_functions
+                               (booking_id, function_name, fn_date, fn_time, person_count, pkg_detail, artist_id, artist_name)
+                               VALUES (:1,:2,TO_DATE(:3,'YYYY-MM-DD'),:4,:5,:6,:7,:8)""",
+                            [booking_id, fname, fnd, fn.get('fn_time') or None,
+                             fn.get('person_count') or None, fn.get('pkg_detail') or None,
+                             fn.get('artist_id') or None, fn.get('artist_name') or None]
+                        )
 
-    if not fields:
-        return {"updated": True}
+        if not fields:
+            await db.commit()
+            return {"updated": True}
 
-    # Recalculate balance_due — must include add-on amounts the same way
-    # create_bridal does, or every edit to a booking that has add-ons
-    # (even something unrelated like fixing a phone number) silently drops
-    # them from the balance.
-    pkg = data.get('pkg_amount', 0) or 0
-    tr = data.get('transport', 0) or 0
-    disc = data.get('discount', 0) or 0
-    adv = data.get('advance_paid', 0) or 0
-    addon_total = 0.0
-    try:
-        await cursor.execute(
-            "SELECT NVL(SUM(addon_amount),0) FROM bridal_functions WHERE booking_id=:1",
-            [booking_id]
-        )
-        addon_row = await cursor.fetchone()
-        addon_total = float(addon_row[0] or 0) if addon_row else 0.0
-    except oracledb.DatabaseError:
-        pass  # addon_amount column not migrated yet on this DB — treat as 0
-    balance = max(0, float(pkg) + float(tr) + addon_total - float(disc) - float(adv))
-    fields.append(f"balance_due=:{len(values)+1}")
-    values.append(balance)
-    fields.append(f"updated_at=SYSTIMESTAMP")
-    values.append(booking_id)
-    try:
-        await cursor.execute(
-            f"UPDATE bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
-            values
-        )
-    except oracledb.DatabaseError:
-        # booking_date column not migrated yet on this DB — retry without it
-        fields, values = _build_fields(False)
+        # Recalculate balance_due — must include add-on amounts the same way
+        # create_bridal does.
+        pkg = data.get('pkg_amount', 0) or 0
+        tr = data.get('transport', 0) or 0
+        disc = data.get('discount', 0) or 0
+        adv = data['advance_paid'] if 'advance_paid' in data else prev_advance
+        addon_total = 0.0
+        try:
+            await cursor.execute(
+                "SELECT NVL(SUM(addon_amount),0) FROM bridal_functions WHERE booking_id=:1",
+                [booking_id]
+            )
+            addon_row = await cursor.fetchone()
+            addon_total = float(addon_row[0] or 0) if addon_row else 0.0
+        except oracledb.DatabaseError:
+            pass  # addon_amount column not migrated yet on this DB — treat as 0
+        balance = max(0, float(pkg) + float(tr) + addon_total - float(disc) - float(adv))
         fields.append(f"balance_due=:{len(values)+1}")
         values.append(balance)
         fields.append(f"updated_at=SYSTIMESTAMP")
         values.append(booking_id)
-        await cursor.execute(
-            f"UPDATE bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
-            values
-        )
-    await db.commit()
-
-    # If the Booking Date itself was changed, move every advance Daily Entry
-    # tied to this booking — the original one from creation (inv_no
-    # "BR-ADV-{id}") AND any later "advance increased" adjustment entries
-    # (inv_no "BR-ADJ-*") both tag their services column with "(Job: {id})",
-    # so match on that instead of one specific inv_no pattern.
-    new_bkd = data.get('booking_date')
-    prev_bkd_str = str(prev_booking_date)[:10] if prev_booking_date else None
-    if new_bkd and new_bkd != prev_bkd_str:
         try:
             await cursor.execute(
-                """UPDATE daily_entries SET entry_date=TO_DATE(:1,'YYYY-MM-DD')
-                   WHERE visit_type='Bridal Advance' AND services LIKE :2""",
-                [new_bkd, f"%(Job: {booking_id})%"]
+                f"UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
+                values
             )
-            await db.commit()
-        except Exception:
-            pass  # No advance entry exists yet (e.g. booking had ₹0 advance) — nothing to move
-        try:
+        except oracledb.DatabaseError:
+            # booking_date column not migrated yet on this DB — retry without it
+            fields, values = _build_fields(False)
+            fields.append(f"balance_due=:{len(values)+1}")
+            values.append(balance)
+            fields.append(f"updated_at=SYSTIMESTAMP")
+            values.append(booking_id)
             await cursor.execute(
-                """UPDATE bridal_payments SET payment_date=TO_DATE(:1,'YYYY-MM-DD')
-                   WHERE booking_id=:2 AND payment_type='Advance'""",
+                f"UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_bookings SET {','.join(fields)} WHERE id=:{len(values)}",
+                values
+            )
+
+        # Booking Date changed -> move the advance paid at booking (bill
+        # BR-ADV-<id> and its payment row) with it. Adjustment bills (BR-ADJ)
+        # keep their own date: they are dated the day the change was made.
+        new_bkd = data.get('booking_date')
+        prev_bkd_str = str(prev_booking_date)[:10] if prev_booking_date else None
+        if new_bkd and new_bkd != prev_bkd_str:
+            await cursor.execute(
+                """UPDATE /*+ DISABLE_PARALLEL_DML */ daily_entries SET entry_date=TO_DATE(:1,'YYYY-MM-DD')
+                   WHERE inv_no=:2""",
+                [new_bkd, f"BR-ADV-{booking_id}"]
+            )
+            await cursor.execute(
+                """UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_payments SET payment_date=TO_DATE(:1,'YYYY-MM-DD')
+                   WHERE booking_id=:2 AND payment_type='Advance'
+                     AND (notes LIKE 'Advance paid at booking%' OR notes='Backfilled from existing booking')""",
                 [new_bkd, booking_id]
             )
-            await db.commit()
-        except Exception:
-            pass  # bridal_payments table not migrated yet — degrade gracefully
 
-    # If this edit raised the advance amount, log the increase as revenue —
-    # same as when a booking is first created — so it actually shows up in
-    # Daily Entries/reports instead of silently vanishing. (A decrease is
-    # treated as a data correction, not a refund, so it isn't reversed here.)
-    # The adjustment entry is dated to this booking's Booking Date (the date
-    # the advance was actually paid), not today, and function/event dates
-    # are never touched by this.
-    new_advance = float(adv or 0)
-    if new_advance > prev_advance:
-        delta = new_advance - prev_advance
-        try:
+        # Advance raised or lowered in this edit -> an adjustment bill BR-ADJ
+        # for the difference (minus when lowered), dated today (India) so a
+        # closed month never changes, paid by the method the screen asked for.
+        new_advance = float(adv or 0)
+        if new_advance != prev_advance:
+            delta = new_advance - prev_advance
             client_name = data.get('client_name') or prev_client_name
             phone = data.get('phone', prev_phone)
-            entry_bkd = data.get('booking_date') or (str(prev_booking_date)[:10] if prev_booking_date else None)
-            entry_date_str = entry_bkd or today_ist().strftime('%Y-%m-%d')
             btype = prev_type or 'Bride'
-
-            cl_id = None
-            if phone:
-                await cursor.execute(
-                    """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
-                                                     SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
-                    [phone]
-                )
-                cl_row = await cursor.fetchone()
-                if cl_row:
-                    cl_id = cl_row[0]
-            if not cl_id and client_name:
-                await cursor.execute(
-                    """INSERT INTO clients (name,phone,source,client_type,visit_count,total_spent)
-                       VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
-                    [client_name, phone, cursor.var(oracledb.NUMBER)]
-                )
-                cl_id = int(cursor.bindvars[-1].getvalue()[0])
-
+            pay_m = data.get('advance_pay_method') or 'Cash'
+            if delta < 0 and pay_m.startswith('Split'):
+                # A minus bill's split parts would be counted as money in.
+                raise HTTPException(400, "Choose one payment method for an advance that is lowered.")
+            entry_date_str = today_ist().strftime('%Y-%m-%d')
+            cl_id = await _bridal_client(cursor, client_name, phone)
             await cursor.execute("SELECT seq_inv.NEXTVAL FROM DUAL")
             inv_row = await cursor.fetchone()
             adv_inv = f"BR-ADJ-{inv_row[0]}"
-
-            await cursor.execute(
-                """INSERT INTO daily_entries
-                   (inv_no,client_id,client_name,phone,entry_date,visit_type,
-                    services,gross_total,discount,net_total,pay_method,remarks,created_by)
-                   VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),'Bridal Advance',
-                           :6,:7,0,:8,:9,:10,:11)""",
-                [adv_inv, cl_id, f"{client_name} (Bridal Advance - {btype})", phone, entry_date_str,
-                 f"Bridal Advance adjustment (Job: {booking_id})",
-                 delta, delta, 'Cash',
-                 f"Advance increased on edit for booking #{booking_id}",
-                 int(current_user["id"])]
-            )
-            await db.commit()
-            await _credit_beauty_points(cursor, cl_id, adv_inv, delta)
-            await db.commit()
-
-            try:
-                await cursor.execute(
-                    """INSERT INTO bridal_payments
-                           (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
-                       VALUES (:1,'Advance',:2,'Cash',TO_DATE(:3,'YYYY-MM-DD'),'Advance updated via booking edit',:4)""",
-                    [booking_id, delta, entry_date_str, int(current_user["id"])]
-                )
-                await db.commit()
-            except Exception:
-                pass  # bridal_payments table not migrated yet — degrade gracefully
-        except Exception:
-            pass  # Don't fail the booking edit if the revenue log fails
+            raised = delta > 0
+            await _bridal_bill(cursor, adv_inv, cl_id, f"{client_name} (Bridal Advance - {btype})", phone,
+                               entry_date_str, 'Bridal Advance', f"Bridal Advance adjustment (Job: {booking_id})",
+                               delta, pay_m,
+                               f"Advance {'increased' if raised else 'lowered'} on edit for booking #{booking_id}",
+                               int(current_user["id"]))
+            await _bridal_payment_row(cursor, booking_id, 'Advance' if raised else 'Advance Reduced', delta, pay_m,
+                                      entry_date_str,
+                                      'Advance updated via booking edit' if raised else 'Advance lowered via booking edit',
+                                      adv_inv, int(current_user["id"]))
+        await db.commit()
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Bridal edit of booking {booking_id} failed, nothing changed: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the changes. Nothing was changed. Please try again.")
 
     return {"updated": booking_id, "balance_due": balance}
 
@@ -2165,30 +2147,41 @@ async def delete_bridal(
     db: oracledb.AsyncConnection = Depends(get_db),
 ):
     cursor = db.cursor()
+    # ONE transaction: the booking's Daily Entry bills (advance BR-ADV, due
+    # payments BR-DUE and edit adjustments BR-ADJ), their effects (old points,
+    # the client's total spent), its payment-history rows, functions and the
+    # booking. If anything fails nothing is deleted.
     try:
-        # Clean up the Daily Entry row(s) this booking generated — the
-        # initial advance (inv_no 'BR-ADV-<id>') and any later due payments
-        # (matched by their exact remarks text) — since they're only linked
-        # by text, not a real foreign key, and would otherwise keep showing
-        # in Daily Entry / revenue reports / the client's Service History
-        # forever after the booking itself is gone.
+        await cursor.execute("SELECT id FROM bridal_bookings WHERE id=:1 FOR UPDATE", [booking_id])
+        if not await cursor.fetchone():
+            return {"deleted": booking_id}
+        # Bills are only linked by text: BR-ADV by inv_no, BR-ADV/BR-ADJ by
+        # "(Job: <id>)" in services, BR-DUE by its remarks.
         await cursor.execute(
-            """SELECT id, client_id, inv_no FROM daily_entries
-               WHERE inv_no=:1 OR remarks=:2""",
-            [f"BR-ADV-{booking_id}", f"Bridal due payment for booking #{booking_id}"]
+            """SELECT id, client_id, inv_no, net_total FROM daily_entries
+               WHERE inv_no=:1 OR remarks=:2
+                  OR (visit_type='Bridal Advance' AND services LIKE :3)""",
+            [f"BR-ADV-{booking_id}", f"Bridal due payment for booking #{booking_id}", f"%(Job: {booking_id})%"]
         )
         linked_entries = await cursor.fetchall()
-        for entry_id, client_id, inv_no in linked_entries:
-            await _reverse_beauty_points(cursor, client_id, inv_no)
-            await cursor.execute("DELETE FROM entry_items WHERE entry_id=:1", [entry_id])
-            await cursor.execute("DELETE FROM daily_entries WHERE id=:1", [entry_id])
-        await db.commit()
-
-        # Delete child records first
-        await cursor.execute("DELETE FROM bridal_functions WHERE booking_id=:1", [booking_id])
-        await db.commit()
-        # Then delete parent
-        await cursor.execute("DELETE FROM bridal_bookings WHERE id=:1", [booking_id])
+        # Payments saved since Part 3B added to total spent (marked); take
+        # exactly those amounts off again.
+        await cursor.execute("SELECT notes FROM bridal_payments WHERE booking_id=:1", [booking_id])
+        marked = " ".join(r[0] or "" for r in await cursor.fetchall())
+        for entry_id, client_id, inv_no, net in linked_entries:
+            await _reverse_beauty_points(cursor, client_id, inv_no)   # points from before Part 3B
+            if client_id and f"{inv_no} {SPENT_MARK}" in marked:
+                await cursor.execute(
+                    """UPDATE /*+ DISABLE_PARALLEL_DML */ clients
+                       SET total_spent = GREATEST(0, NVL(total_spent,0) - :1), updated_at = SYSTIMESTAMP
+                       WHERE id = :2""",
+                    [float(net or 0), client_id]
+                )
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM entry_items WHERE entry_id=:1", [entry_id])
+            await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM daily_entries WHERE id=:1", [entry_id])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_payments WHERE booking_id=:1", [booking_id])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_functions WHERE booking_id=:1", [booking_id])
+        await cursor.execute("DELETE /*+ DISABLE_PARALLEL_DML */ FROM bridal_bookings WHERE id=:1", [booking_id])
         await db.commit()
         return {"deleted": booking_id}
     except Exception as e:
@@ -2196,8 +2189,8 @@ async def delete_bridal(
             await db.rollback()
         except Exception:
             pass
-        from fastapi import HTTPException
-        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+        logger.error(f"Bridal delete of booking {booking_id} failed, nothing deleted: {e}")
+        raise HTTPException(status_code=500, detail="Could not delete the booking. Nothing was deleted. Please try again.")
 
 @bridal_router.patch("/{booking_id}/payment")
 async def record_advance_payment(
@@ -2214,91 +2207,63 @@ async def record_advance_payment(
     if amount <= 0:
         raise HTTPException(400, "Amount must be positive")
     cursor = db.cursor()
-    # Get current booking
-    await cursor.execute(
-        """SELECT advance_paid, balance_due, pkg_amount, transport, discount,
-                  client_name, phone, booking_type
-           FROM bridal_bookings WHERE id=:1""",
-        [booking_id]
-    )
-    row = await cursor.fetchone()
-    if not row:
-        raise HTTPException(404, "Booking not found")
-    (advance_paid, balance_due, pkg_amount, transport, discount,
-     client_name, phone, booking_type) = row
-    new_advance = float(advance_paid or 0) + amount
-    new_balance = max(0, float(balance_due or 0) - amount)
-    # Stays "Active" even once fully paid — being paid early must not make
-    # a booking vanish from the notification bell (which only shows Active
-    # bookings) days before its actual event. A separate daily job
-    # (run_bridal_auto_complete_job) marks it Completed once the event
-    # date itself has passed, regardless of payment status.
-    new_status = "Active"
-    await cursor.execute(
-        """UPDATE bridal_bookings
-           SET advance_paid=:1, balance_due=:2, status=:3, updated_at=SYSTIMESTAMP
-           WHERE id=:4""",
-        [new_advance, new_balance, new_status, booking_id]
-    )
-    await db.commit()
-
-    # Mirror into daily_entries so this due payment shows up in daily/monthly
-    # revenue reports, not just on the bridal booking itself.
+    # The booking's paid figure, its BR-DUE bill, the client's total spent and
+    # the payment-history row are saved in ONE transaction: if any part fails
+    # nothing is saved and the screen gets an error (a payment could
+    # previously raise the paid figure with no bill behind it).
     try:
+        await cursor.execute(
+            """SELECT advance_paid, balance_due, pkg_amount, transport, discount,
+                      client_name, phone, booking_type
+               FROM bridal_bookings WHERE id=:1 FOR UPDATE""",
+            [booking_id]
+        )
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(404, "Booking not found")
+        (advance_paid, balance_due, pkg_amount, transport, discount,
+         client_name, phone, booking_type) = row
+        new_advance = float(advance_paid or 0) + amount
+        new_balance = max(0, float(balance_due or 0) - amount)
+        # Stays "Active" even once fully paid — being paid early must not make
+        # a booking vanish from the notification bell (which only shows Active
+        # bookings) days before its actual event. A separate daily job
+        # (run_bridal_auto_complete_job) marks it Completed once the event
+        # date itself has passed, regardless of payment status.
+        new_status = "Active"
+        await cursor.execute(
+            """UPDATE /*+ DISABLE_PARALLEL_DML */ bridal_bookings
+               SET advance_paid=:1, balance_due=:2, status=:3, updated_at=SYSTIMESTAMP
+               WHERE id=:4""",
+            [new_advance, new_balance, new_status, booking_id]
+        )
+
+        # Mirror into daily_entries so this due payment shows up in daily/monthly
+        # revenue reports, not just on the bridal booking itself.
         edate = entry_date or today_ist().strftime('%Y-%m-%d')
-        cl_id = None
-        if phone:
-            await cursor.execute(
-                """SELECT id FROM clients WHERE SUBSTR(REGEXP_REPLACE(phone,'[^0-9]',''),-10) =
-                                                 SUBSTR(REGEXP_REPLACE(:1,'[^0-9]',''),-10)""",
-                [phone]
-            )
-            cl_row = await cursor.fetchone()
-            if cl_row:
-                cl_id = cl_row[0]
-        if not cl_id:
-            await cursor.execute(
-                """INSERT INTO clients (name,phone,source,client_type,visit_count,total_spent)
-                   VALUES (:1,:2,'Bridal','New',0,0) RETURNING id INTO :3""",
-                [client_name, phone, cursor.var(oracledb.NUMBER)]
-            )
-            cl_id = int(cursor.bindvars[-1].getvalue()[0])
+        cl_id = await _bridal_client(cursor, client_name, phone)
         await cursor.execute("SELECT seq_inv.NEXTVAL FROM DUAL")
         seq_row = await cursor.fetchone()
         inv_no = f"BR-DUE-{seq_row[0]}"
-        await cursor.execute(
-            """INSERT INTO daily_entries
-               (inv_no,client_id,client_name,phone,entry_date,visit_type,
-                services,gross_total,discount,net_total,pay_method,remarks,created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),'Bridal Due Payment',
-                       :6,:7,0,:8,:9,:10,:11)""",
-            [inv_no, cl_id, f"{client_name} (Bridal Due - {booking_type or 'Bride'})", phone, edate,
-             f"Due payment for booking #{booking_id}", amount, amount, pay_method,
-             f"Bridal due payment for booking #{booking_id}",
-             int(current_user["id"])]
-        )
-        await db.commit()
-        await _credit_beauty_points(cursor, cl_id, inv_no, amount)
-        await db.commit()
-    except Exception:
-        pass  # Don't fail the payment record if the daily-entry mirror fails
+        await _bridal_bill(cursor, inv_no, cl_id, f"{client_name} (Bridal Due - {booking_type or 'Bride'})", phone,
+                           edate, 'Bridal Due Payment', f"Due payment for booking #{booking_id}",
+                           amount, pay_method, f"Bridal due payment for booking #{booking_id}",
+                           int(current_user["id"]))
 
-    # Log this payment on the booking's own payment history, so the invoice
-    # can show every payment date (advance + each due payment) separately.
-    try:
+        # The booking's own payment history, so the invoice can show every
+        # payment date (advance + each due payment) separately.
         pay_type = "Final Payment" if new_balance == 0 else "Due Payment"
-        await cursor.execute(
-            """INSERT INTO bridal_payments
-                   (booking_id, payment_type, amount, pay_method, payment_date, notes, created_by)
-               VALUES (:1,:2,:3,:4,TO_DATE(:5,'YYYY-MM-DD'),:6,:7)""",
-            [booking_id, pay_type, amount, pay_method,
-             entry_date or today_ist().strftime('%Y-%m-%d'),
-             f"Balance after this payment: {new_balance}",
-             int(current_user["id"])]
-        )
+        await _bridal_payment_row(cursor, booking_id, pay_type, amount, pay_method, edate,
+                                  f"Balance after this payment: {new_balance}", inv_no,
+                                  int(current_user["id"]))
         await db.commit()
-    except Exception:
-        pass  # bridal_payments table not migrated yet — degrade gracefully
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Bridal payment for booking {booking_id} failed, nothing saved: {e}")
+        raise HTTPException(status_code=500, detail="Could not record the payment. Nothing was saved. Please try again.")
 
     return {
         "booking_id": booking_id,

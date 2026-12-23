@@ -38,6 +38,33 @@ Put the **current** section passwords in these, so nothing changes for
 staff. Once the owner saves a new one under Change Passwords, it's stored
 bcrypt-hashed in `SYSTEM_CONFIG` and takes priority over `.env`.
 
+## Before any deploy: tests that must pass
+
+### Part 3B bridal database tests (still pending)
+
+Part 3B ("Part 3B: bridal") was committed **without** its database tests,
+because the test database couldn't be reached at the time. They **must
+run and pass** in the final full test before anything from
+`fix/report-fixes` is deployed. If they don't pass, don't deploy.
+
+- Scripts and how to run them: `tests/db_part3b/README.md`
+- Test schema `PURCHASE_TEST` only, with the test settings file. Never live.
+- Run outside salon hours (before 10 AM or after 9 PM IST).
+- `part3b_test.py after` must print `RESULT: ALL PASS` (exit code 0). That
+  covers:
+  - one-transaction create, payment, edit and delete (failure injected →
+    nothing saved);
+  - total spent going up and down;
+  - no points on bridal payments;
+  - booking delete leaving no BR- bills;
+  - Daily Entry refusing to delete a BR- bill;
+  - the owner's digest leaving out Cancelled bookings;
+  - totals back to the start afterwards.
+- `ui3b.js ... after` must print `RESULT: ALL PASS`.
+- Also run the bridal auto-complete job once on the test schema. Check that
+  it marks only Active bookings whose wedding date is before today (India
+  date) as Completed.
+
 ## After deploy, check the log
 
 ```bash

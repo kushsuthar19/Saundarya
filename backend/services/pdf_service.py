@@ -82,11 +82,46 @@ def _payment_note_html(payments) -> str:
             except: pd_str = str(pd)
         else:
             pd_str = ""
-        method = p.get("pay_method") or ""
+        method = describe_payment(p.get("pay_method"), p.get("amount")) if p.get("pay_method") else ""
         amt = p.get("amount")
         amt_str = f"Rs.{int(amt):,} — " if amt else ""
         lines.append(f'<font size="7.5" color="#777777">({amt_str}{pd_str}, {method})</font>')
     return "<br/>" + "<br/>".join(lines)
+
+
+def _payment_rows(advance, payments, BL, BV) -> list:
+    """Bill-table rows for what has been paid on a bridal booking: the
+    first payment as 'Advance' (with its date and method), then every later
+    payment (due payment, final payment, advance raised or lowered on edit)
+    as its own row. The rows add up to advance_paid, so Grand Total and Due
+    Amount are unchanged. With no recorded payments, one 'Advance' row."""
+    def _amt(p):
+        try:    return float(p.get("amount") or 0)
+        except: return 0.0
+    if not payments:
+        return [[Paragraph("<b>Advance</b>", BL), Paragraph(f"Rs.{int(advance):,}", BV)]]
+    later = payments[1:]
+    first_amt = advance - sum(_amt(p) for p in later)
+    if first_amt < 0:
+        # Recorded payments don't add up to the booking's paid amount (old
+        # data): keep the single Advance line with every payment under it.
+        return [[Paragraph(f"<b>Advance</b>{_payment_note_html(payments)}", BL),
+                 Paragraph(f"Rs.{int(advance):,}", BV)]]
+    first = dict(payments[0]); first["amount"] = None
+    rows = [[Paragraph(f"<b>Advance</b>{_payment_note_html([first])}", BL),
+             Paragraph(f"Rs.{int(first_amt):,}", BV)]]
+    for p in later:
+        a = _amt(p)
+        label = p.get("payment_type") or "Payment"
+        if a < 0:
+            label = "Advance Reduced"
+        elif label == "Advance":
+            label = "Advance (added)"
+        q = dict(p); q["amount"] = None
+        amt_txt = f"- Rs.{int(abs(a)):,}" if a < 0 else f"Rs.{int(a):,}"
+        rows.append([Paragraph(f"<b>{label}</b>{_payment_note_html([q])}", BL),
+                     Paragraph(amt_txt, BV)])
+    return rows
 
 
 def _header(booking_type=""):
@@ -333,10 +368,15 @@ def _daily_story(entry, items):
     net   = float(entry.get("net_total", 0))
     # Shared payment reading (backend/core/payments.py): real split amounts,
     # GPay/UPI and Bank Transfer count as online.
-    paid  = pay_amounts(entry.get("pay_method") or "Cash", net)
+    pm_raw = (entry.get("pay_method") or "Cash").strip()
+    # An old bare "Split" (saved with no amounts) was paid in full, but how
+    # it was split is unknown: show one "Received (Split)" line for the whole
+    # net and Pending 0, without guessing Cash/UPI parts.
+    bare_split = pm_raw == "Split"
+    paid  = pay_amounts(pm_raw, net)
     cash  = paid["cash"]
     onl   = paid["upi"] + paid["card"]
-    pend  = max(0, net - cash - onl)
+    pend  = 0 if bare_split else max(0, net - cash - onl)
 
     tr = [
         [Paragraph("Total Services", S("tl")),
@@ -347,11 +387,17 @@ def _daily_story(entry, items):
     if disc > 0:
         tr.append([Paragraph("Discount", S("tl")),
                    Paragraph(f"- Rs.{int(disc):,}", SB("dv", alignment=TA_RIGHT, textColor=RED_COLOR))])
+    if bare_split:
+        tr.append([Paragraph("Received (Split)", S("tl")),
+                   Paragraph(f"Rs.{int(net):,}", SB("tv", alignment=TA_RIGHT))])
+    else:
+        tr += [
+            [Paragraph("Cash Received",   S("tl")),
+             Paragraph(f"Rs.{int(cash):,}", SB("tv", alignment=TA_RIGHT))],
+            [Paragraph("Online Received", S("tl")),
+             Paragraph(f"Rs.{int(onl):,}", SB("tv", alignment=TA_RIGHT))],
+        ]
     tr += [
-        [Paragraph("Cash Received",   S("tl")),
-         Paragraph(f"Rs.{int(cash):,}", SB("tv", alignment=TA_RIGHT))],
-        [Paragraph("Online Received", S("tl")),
-         Paragraph(f"Rs.{int(onl):,}", SB("tv", alignment=TA_RIGHT))],
         [Paragraph("<b>Pending Amount</b>",
                    SB("pl", textColor=BLACK if pend==0 else RED_COLOR)),
          Paragraph(f"<b>Rs.{int(pend):,}</b>",
@@ -644,8 +690,9 @@ def generate_bridal_invoice(booking: Dict[str, Any],
     bill_rows += [
         [Paragraph("<b>Grand Total</b>",            BL),
          Paragraph(f"Rs.{int(grand_total):,}",      BV)],
-        [Paragraph(f"<b>Advance</b>{_payment_note_html(payments)}", BL),
-         Paragraph(f"Rs.{int(advance):,}",          BV)],
+    ]
+    bill_rows += _payment_rows(advance, payments, BL, BV)
+    bill_rows += [
         [Paragraph("<b>Due Amount</b>",
                    SB("dl2", fontSize=11, textColor=WHITE, alignment=TA_RIGHT)),
          Paragraph(f"<b>Rs.{int(balance):,}</b>",
@@ -1055,8 +1102,9 @@ def generate_sider_invoice(booking: Dict[str, Any],
     bill_rows += [
         [Paragraph("<b>Grand Total</b>",            BL),
          Paragraph(f"Rs.{int(grand_total):,}",      BV)],
-        [Paragraph(f"<b>Advance</b>{_payment_note_html(payments)}", BL),
-         Paragraph(f"Rs.{int(advance):,}",          BV)],
+    ]
+    bill_rows += _payment_rows(advance, payments, BL, BV)
+    bill_rows += [
         [Paragraph("<b>Due Amount</b>",
                    SB("dl2", fontSize=11, textColor=WHITE, alignment=TA_RIGHT)),
          Paragraph(f"<b>Rs.{int(balance):,}</b>",

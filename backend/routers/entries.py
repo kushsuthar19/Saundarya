@@ -610,6 +610,12 @@ async def delete_entry(
         if not row:
             return {"deleted": entry_id}
         client_id, net_total, check_date, inv_no = row
+        # A bridal payment bill (advance, due payment, adjustment) is tied to
+        # its booking's paid amount; deleting it here would leave the booking
+        # wrong. It is changed or removed from the booking instead.
+        if str(inv_no or "").upper().startswith(BRIDAL_BILL_PREFIXES):
+            raise HTTPException(status_code=400,
+                                detail="This is a bridal payment. Change it from its booking.")
         net_total = float(net_total or 0)
         await cursor.execute(
             "SELECT staff_id, line_total FROM entry_items WHERE entry_id=:1 AND staff_id IS NOT NULL",
@@ -655,6 +661,10 @@ async def delete_entry(
 
         await db.commit()
         return {"deleted": entry_id}
+    except HTTPException:
+        try: await db.rollback()
+        except Exception: pass
+        raise
     except Exception as e:
         try: await db.rollback()
         except Exception: pass
@@ -692,6 +702,7 @@ async def _staff_counters(cursor, lines, sign: int):
 
 
 POINTS_REVERSED_NOTE = "Bill deleted – points reversed"
+BRIDAL_BILL_PREFIXES = ("BR-ADV", "BR-DUE", "BR-ADJ")
 
 
 async def _reverse_entry_points(cursor, client_id, inv_no):

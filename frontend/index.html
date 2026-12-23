@@ -4361,7 +4361,15 @@ function selBridalPkg(el,pkgName,price,funcsStr){
   document.querySelectorAll('[id^="brpkg-"]').forEach(c=>c.classList.remove('sel-pkg'));
   el.classList.add('sel-pkg');
   const sel=v('br-pkg');
-  if(sel)for(let i=0;i<sel.options.length;i++){if(sel.options[i].value===String(price)){sel.selectedIndex=i;break;}}
+  // Pick the dropdown option by its package NAME (two packages may share a
+  // price). Card names can be longer ("5-Function Package" ↔ "5-Function").
+  if(sel){
+    sel.selectedIndex=0;
+    for(let i=1;i<sel.options.length;i++){
+      const on=sel.options[i].text.split('—')[0].trim();
+      if(on&&(on===pkgName||pkgName.startsWith(on))){sel.selectedIndex=i;break;}
+    }
+  }
   const pa=v('br-pa');if(pa)pa.value=price;brBill();
   const d=v('br-sel-display');
   if(d){d.style.display='block';d.innerHTML=`<i class="fas fa-gem" style="color:var(--violet)"></i> <strong>${pkgName}</strong> — ₹${parseInt(price).toLocaleString('en-IN')} selected`;}
@@ -4376,17 +4384,22 @@ function selBridalPkg(el,pkgName,price,funcsStr){
     <td><input type="number" placeholder="Persons" style="width:80px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px" min="1"></td>
     <td><input type="text" value="${pkgName}" placeholder="Package detail" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px;background:var(--gold-l)"></td>
     <td><select style="width:100%;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px">${staffOpts2}</select></td>
-    <td><input type="number" placeholder="Staff fee ₹" style="width:90px;border:1px solid var(--border);border-radius:4px;padding:4px;font-size:11px" min="0" title="Custom price paid to this staff for function"></td>
   </tr>`).join('');
   }
   toast(`<i class="fas fa-gem" style="color:var(--violet)"></i> ${pkgName} selected`,'var(--violet)');
 }
 
-async function saveBridal(type){
+function saveBridal(type){
+  return withSaveLock('bridal-'+type,document.querySelector(`[onclick="saveBridal('${type}')"]`),()=>_saveBridal(type));
+}
+async function _saveBridal(type){
   let name='',pkgName='',total=0,advance=0,transport=0,discount=0,wdate=null,venue=null,phone=null,funcs=[];
+  let hasPkg=false;
   if(type==='bride'){
     name=v('br-n').value.trim();if(!name){toast('Enter bride name','var(--rose)');return;}
-    const sel=v('br-pkg');pkgName=sel?.options[sel.selectedIndex]?.text||'';
+    // Only a real package option counts — never the "Choose package" placeholder.
+    const sel=v('br-pkg');const opt=sel?.options[sel.selectedIndex];
+    hasPkg=!!opt?.value;pkgName=hasPkg?(opt.text||''):'';
     total=parseFloat(v('br-pa')?.value)||0;transport=parseFloat(v('br-tr')?.value)||0;
     discount=parseFloat(v('br-di')?.value)||0;advance=parseFloat(v('br-ad')?.value)||0;
     wdate=v('br-wd')?.value||null;  // br-wd = Wedding Date
@@ -4432,7 +4445,7 @@ async function saveBridal(type){
   } else if(type==='groom'){
     name=v('gr-n').value.trim();if(!name){toast('Enter groom name','var(--rose)');return;}
     // gr-pkg-sel is a readonly text input showing selected package name
-    pkgName=v('gr-pkg-sel')?.value||'';
+    pkgName=v('gr-pkg-sel')?.value||'';hasPkg=!!pkgName.trim();
     total=parseFloat(v('gr-pa')?.value)||0;transport=parseFloat(v('gr-tr')?.value)||0;
     discount=parseFloat(v('gr-di')?.value)||0;advance=parseFloat(v('gr-ad')?.value)||0;
     wdate=v('gr-wd')?.value||null;phone=v('gr-ph')?.value||null;
@@ -4447,7 +4460,10 @@ async function saveBridal(type){
       const fnDate=r.querySelector('input[type="date"]')?.value||null;
       const fnTime=r.querySelector('input[type="time"]')?.value||null;
       const notes=r.querySelector('input[type="text"]')?.value||null;
-      if(fn&&fn!=='Wedding Day')funcs.push({function_name:fn,fn_date:fnDate,fn_time:fnTime,person_count:null,pkg_detail:notes});
+      // The Wedding Day row is the form's default first row: saved when the
+      // user filled its date, time or notes; skipped when left untouched.
+      const wdFilled=!!(fnDate||fnTime||(notes&&notes.trim()));
+      if(fn&&(fn!=='Wedding Day'||wdFilled))funcs.push({function_name:fn,fn_date:fnDate,fn_time:fnTime,person_count:null,pkg_detail:notes});
     });
     // Add-on Services (e.g. a Sider package for the groom's brother/father)
     v('groom-addons-list')?.querySelectorAll('.groom-addon-row').forEach(row=>{
@@ -4504,6 +4520,7 @@ async function saveBridal(type){
       const selVal=parseFloat(sel?.value)||0;
       const manualAmt=parseFloat(numInput?.value)||0;
       const amt=manualAmt>0?manualAmt:selVal;
+      if(pkgName)hasPkg=true;
       if(personName||funcName||selVal){
         funcs.push({
           function_name:funcName||'-',   // function/event name e.g. Ghrashanti
@@ -4528,6 +4545,15 @@ async function saveBridal(type){
     bookingDate=v('sd-bkd')?.value||td();
     advPayMethod=buildBridalPayMethod('sd');
   }
+  // No package and nothing to bill → nothing to save.
+  const addonSum=funcs.reduce((a,f)=>a+(parseFloat(f.addon_amount)||0),0);
+  const billTotal=total+addonSum+transport-discount;
+  if(!hasPkg&&billTotal<=0){toast('Choose a package or enter an amount before saving','var(--rose)');return;}
+  if(bookingDate>td()&&!confirm('This date is in the future. Are you sure?'))return;
+  if(advance>0&&advPayMethod.startsWith('Split')){
+    const pa=payAmounts(advPayMethod,advance);
+    if(Math.abs(pa.cash+pa.upi+pa.card-advance)>0.009&&!confirm("Amounts don't match the payment. Save anyway?"))return;
+  }
   const payload={
     booking_type:type==='bride'?'Bride':type==='groom'?'Groom':'Sider',
     client_name:name,phone:phone||null,wedding_date:wdate||null,
@@ -4543,8 +4569,11 @@ async function saveBridal(type){
   const r=await apiCall('POST','/bridal',payload);
   if(!r)return;
   toast(`<i class="fas fa-gem" style="color:var(--violet)"></i> Booking saved — ${r.job_no}`,'var(--violet)');
-  // Auto-add client to CRM with Bridal tag
-  if(name && payload.phone){
+  // Auto-add client to CRM with Bridal tag — only when no client has this
+  // phone yet (the booking's advance may already have added them), so no
+  // "already exists" error after a successful save.
+  const known=(name&&payload.phone)?await apiCall('GET',`/clients/lookup?phone=${encodeURIComponent(payload.phone)}`):true;
+  if(!known){
     await apiCall('POST','/clients',{
       name:name,
       phone:payload.phone||null,
@@ -4597,7 +4626,19 @@ async function editBridal(id){
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Discount ₹</label>
         <input id="eb-disc" type="number" value="${b.discount||0}" oninput="ebCalc()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)"></div>
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Advance Paid ₹</label>
-        <input id="eb-adv" type="number" value="${b.advance_paid||0}" oninput="ebCalc()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)"></div>
+        <input id="eb-adv" type="number" value="${b.advance_paid||0}" data-orig="${b.advance_paid||0}" oninput="ebCalc()" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)"></div>
+      <div id="eb-adv-pay-wrap" style="grid-column:1/-1;display:none">
+        <label style="font-size:11px;color:var(--ink3);font-weight:600">Advance changed by <b id="eb-adv-delta">₹0</b> — paid / returned by</label>
+        <select id="eb-adv-pay-method" onchange="toggleBridalSplit('eb-adv')" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
+          <option>Cash</option><option>GPay/UPI</option><option>Card</option><option>Split</option>
+        </select>
+        <div id="eb-adv-split-wrap" style="display:none;margin-top:6px">
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <div><label style="font-size:10px;color:var(--ink3)">Cash ₹</label><br><input type="number" id="eb-adv-split-cash" placeholder="0" style="width:80px;border:1px solid var(--border);border-radius:6px;padding:5px;font-size:12px"></div>
+            <div><label style="font-size:10px;color:var(--ink3)">GPay/UPI ₹</label><br><input type="number" id="eb-adv-split-upi" placeholder="0" style="width:80px;border:1px solid var(--border);border-radius:6px;padding:5px;font-size:12px"></div>
+            <div><label style="font-size:10px;color:var(--ink3)">Card ₹</label><br><input type="number" id="eb-adv-split-card" placeholder="0" style="width:80px;border:1px solid var(--border);border-radius:6px;padding:5px;font-size:12px"></div>
+          </div>
+        </div></div>
       <div><label style="font-size:11px;color:var(--ink3);font-weight:600">Status</label>
         <select id="eb-status" style="width:100%;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface)">
           <option ${b.status==='Active'?'selected':''}>Active</option>
@@ -4724,6 +4765,25 @@ function ebCalc(){
   const de=v('eb-disc-show');if(de)de.textContent=fmt(disc);
   const ae=v('eb-adv-show');if(ae)ae.textContent=fmt(adv);
   const due_el=v('eb-due');if(due_el)due_el.textContent=fmt(due);
+  // Advance raised or lowered → ask how the difference was paid / returned.
+  const advEl=v('eb-adv'),payWrap=v('eb-adv-pay-wrap');
+  if(advEl&&payWrap){
+    const delta=ebAdvDelta();
+    payWrap.style.display=delta?'block':'none';
+    const dl=v('eb-adv-delta');if(dl)dl.textContent=(delta<0?'−':'+')+fmt(Math.abs(delta));
+    // Money returned goes back by one method (no Split for a lowered advance).
+    const pm=v('eb-adv-pay-method'),splitOpt=pm&&Array.from(pm.options).find(o=>o.text==='Split');
+    if(splitOpt){
+      splitOpt.disabled=delta<0;splitOpt.hidden=delta<0;
+      if(delta<0&&pm.value==='Split'){pm.value='Cash';toggleBridalSplit('eb-adv');}
+    }
+  }
+}
+// New advance − saved advance (0 when the field is empty or unchanged).
+function ebAdvDelta(){
+  const el=v('eb-adv');if(!el||el.value==='')return 0;
+  const d=(parseFloat(el.value)||0)-(parseFloat(el.dataset.orig)||0);
+  return Math.abs(d)<0.009?0:d;
 }
 
 function ebAddFuncRow(){
@@ -4744,7 +4804,19 @@ function ebAddFuncRow(){
   tbody.appendChild(row);
 }
 
-async function saveBridalEdit(id){
+function saveBridalEdit(id){
+  return withSaveLock('bridal-edit',document.querySelector('[onclick^="saveBridalEdit("]'),()=>_saveBridalEdit(id));
+}
+async function _saveBridalEdit(id){
+  const advDelta=ebAdvDelta();
+  let advPayMethod=null;
+  if(advDelta){
+    advPayMethod=buildBridalPayMethod('eb-adv');
+    if(advPayMethod.startsWith('Split')){
+      const pa=payAmounts(advPayMethod,Math.abs(advDelta));
+      if(Math.abs(pa.cash+pa.upi+pa.card-Math.abs(advDelta))>0.009&&!confirm("Amounts don't match the payment. Save anyway?"))return;
+    }
+  }
   const functions=[];
   document.querySelectorAll('#eb-func-tbody tr').forEach(tr=>{
     const name=tr.querySelector('.eb-fn-name')?.value?.trim();
@@ -4783,7 +4855,9 @@ async function saveBridalEdit(id){
     pkg_amount:parseFloat(v('eb-amt')?.value)||0,
     transport:parseFloat(v('eb-tr')?.value)||0,
     discount:parseFloat(v('eb-disc')?.value)||0,
-    advance_paid:parseFloat(v('eb-adv')?.value)||0,
+    // Empty field → not sent, the saved advance is kept.
+    advance_paid:(v('eb-adv')?.value??'')===''?null:(parseFloat(v('eb-adv').value)||0),
+    ...(advPayMethod?{advance_pay_method:advPayMethod}:{}),
     status:v('eb-status')?.value||'Active',
     notes:v('eb-notes')?.value||null,
     functions:functions
@@ -6722,7 +6796,12 @@ function togglePaySplit(){
   wrap.style.display=v('pay-method')?.value==='Split'?'block':'none';
 }
 
-async function submitBridalPayment(bookingId,clientName,balanceDue){
+// One save at a time — a double click used to record the payment twice.
+function submitBridalPayment(bookingId,clientName,balanceDue){
+  return withSaveLock('bridal-pay',document.querySelector('[onclick^="submitBridalPayment("]'),
+    ()=>_submitBridalPayment(bookingId,clientName,balanceDue));
+}
+async function _submitBridalPayment(bookingId,clientName,balanceDue){
   const amt=parseFloat(v('pay-amt')?.value||0);
   const payDate=v('pay-date')?.value||td();
   const rawMethod=v('pay-method')?.value||'Cash';
@@ -6731,6 +6810,10 @@ async function submitBridalPayment(bookingId,clientName,balanceDue){
     : rawMethod;
   if(isNaN(amt)||amt<=0){toast('Enter a valid amount','var(--rose)');return;}
   if(amt>balanceDue){if(!confirm('Amount exceeds balance. Continue?'))return;}
+  if(rawMethod==='Split'){
+    const pa=payAmounts(payMethod,amt);
+    if(Math.abs(pa.cash+pa.upi+pa.card-amt)>0.009&&!confirm("Amounts don't match the payment. Save anyway?"))return;
+  }
   const r=await apiCall('PATCH',`/bridal/${bookingId}/payment?amount=${amt}&pay_method=${encodeURIComponent(payMethod)}&entry_date=${encodeURIComponent(payDate)}`);
   if(!r)return;
   closeInvModal();
