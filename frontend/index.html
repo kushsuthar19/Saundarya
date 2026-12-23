@@ -5871,6 +5871,7 @@ async function deleteStaff(id,name){
 // SALARY CALCULATOR — Shows what owner needs to pay, NOT a payment button
 async function renderSalary(){
   const tb=v('sal-tbody');if(!tb)return;
+  if(_role!=='admin')return;   // owner-only screen and owner-only data (staff logins got a "not allowed" error)
   tb.innerHTML='<tr><td colspan="12" style="text-align:center;padding:16px"><i class="fas fa-spinner fa-spin"></i></td></tr>';
   const month=v('sal-month')?.value||tM();
   // Same numbers as each staff card's month detail, for the chosen month,

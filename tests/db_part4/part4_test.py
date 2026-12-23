@@ -250,7 +250,8 @@ def auto_convert():
     i5 = inquiry(44, f"P4 {N} Fail")
     fail(r"INSERT INTO entry_items"); r1 = bill(44, f"P4 {N} Fail", [item("Hair Cut", 300)]); fail("")
     fail(r"INSERT .*INTO daily_entries"); r2 = appt(44, f"P4 {N} Fail", TODAY + timedelta(days=9), adv=200); fail("")
-    fail(r"INTO bridal_functions"); r3 = bridal(44, f"P4 {N} Fail", str(TODAY + timedelta(days=130))); fail("")
+    # (bridal function rows have a fallback insert, so break its advance bill instead)
+    fail(r"INSERT .*INTO daily_entries"); r3 = bridal(44, f"P4 {N} Fail", str(TODAY + timedelta(days=130)), adv=500); fail("")
     check("4.5 auto", "bill / appointment / booking save fails -> inquiry unchanged",
           (r1.status_code, r2.status_code, r3.status_code, status_of(i5), meta_of(i5).get("converted_to")),
           (r1.status_code, r2.status_code, r3.status_code) == (500, 500, 500) and status_of(i5) == "New" and not meta_of(i5).get("converted_to"))
